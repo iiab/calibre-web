@@ -926,8 +926,9 @@ def get_x_accel_redirect_response(file_path, headers=None):
     being read by the Python process. This keeps memory use constant when
     downloading large files.
 
-    Only active when CALIBRE_X_ACCEL_REDIRECT is enabled, because without the
-    matching nginx internal location the response would have no body.
+    Active by default. Set CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to return None
+    instead, so callers fall back to Flask's send_from_directory() when nginx
+    (and its matching internal location) is not in front of Calibre-Web.
 
     Returns None when the file is outside the library root (for example a
     staged kepubify or calibre-export copy in the temp directory), because
