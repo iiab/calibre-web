@@ -4,6 +4,10 @@ on: [push, pull_request]
 jobs:
   integration-test-chrome:
     runs-on: ubuntu-latest
+    env:
+      # Tests run without nginx, so use Flask's streaming fallback instead of
+      # X-Accel-Redirect (which would return an empty body).
+      CALIBRE_DISABLE_X_ACCEL_REDIRECT: "1"
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
@@ -15,6 +19,10 @@ jobs:
         run: pytest -s --splinter-webdriver chrome --splinter-headless
   integration-test-firefox:
     runs-on: ubuntu-latest
+    env:
+      # Tests run without nginx, so use Flask's streaming fallback instead of
+      # X-Accel-Redirect (which would return an empty body).
+      CALIBRE_DISABLE_X_ACCEL_REDIRECT: "1"
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
