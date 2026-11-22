@@ -55,9 +55,7 @@ jobs:
           sudo chown -R $USER /usr/local/calibre-web-py3
           echo "/usr/local/calibre-web-py3/bin" >> $GITHUB_PATH
       - name: Install Python dependencies for testing
-        uses: py-actions/py-dependency-install@v4
-        with:
-          path: /usr/local/calibre-web-py3/integration-tests-requirements.txt
+        run: python -m pip install -r /usr/local/calibre-web-py3/integration-tests-requirements.txt
       - name: Execute Integration Tests for Firefox
         # Note that there are issues with creating the cache path for pytest, which results in the below warning.
         # PytestCacheWarning: could not create cache path /usr/local/calibre-web-py3/.pytest_cache/v/cache/nodeids: [Errno 13] Permission denied: '/usr/local/calibre-web-py3/pytest-cache-files-su2iy_u0'
