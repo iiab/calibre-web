@@ -114,7 +114,7 @@ def get_sidebar_config(kwargs=None):
     if config.db_configured and calibre_db.session:
         for col in calibre_db.get_browseable_cc_columns(config):
             sidebar.append({
-                "glyph": "glyphicon-tag",
+                "glyph": "bi-tag",
                 "text": col.name,
                 "link": 'web.custom_property_list',
                 "id": 'custom_column_' + str(col.id),

@@ -127,10 +127,10 @@
               {% if c.datatype == 'rating' %}
                 <span class="rating">
                   {% for number in range((column.value / 2)|int(2)) %}
-                    <span class="glyphicon glyphicon-star good"></span>
+                    <span class="bi bi-star-fill text-warning"></span>
                     {% if loop.last and loop.index < 5 %}
                       {% for numer in range(5 - loop.index) %}
-                        <span class="glyphicon glyphicon-star-empty"></span>
+                        <span class="bi bi-star"></span>
                       {% endfor %}
                     {% endif %}
                   {% endfor %}
