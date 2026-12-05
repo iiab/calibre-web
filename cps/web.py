@@ -22,8 +22,8 @@ import os
 import json
 import mimetypes
 import chardet  # dependency of requests
-import copy
 from importlib.metadata import metadata
+from types import SimpleNamespace
 
 from flask import Blueprint, jsonify, request, redirect, send_from_directory, make_response, flash, abort, url_for
 from flask import session as flask_session
@@ -526,7 +526,22 @@ def render_rated_books(page, book_id, order):
 
 def render_discover_books(book_id):
     if current_user.check_visibility(constants.SIDEBAR_RANDOM):
-        entries, __, ___ = calibre_db.fill_indexpage(1, 0, db.Books, True, [func.randomblob(2)],
+        if not config.config_read_column:
+            db_filter = coalesce(ub.ReadBook.read_status, 0) != ub.ReadBook.STATUS_FINISHED
+        else:
+            try:
+                db_filter = coalesce(db.cc_classes[config.config_read_column].value, False) != True
+            except (KeyError, AttributeError, IndexError):
+                log.error("Custom Column No.{} does not exist in calibre database".format(config.config_read_column))
+                flash(_(
+                        "Custom Column No.%(column)d does not exist in calibre database",
+                        column=config.config_read_column
+                    ),
+                    category="error"
+                )
+                db_filter = True
+
+        entries, __, ___ = calibre_db.fill_indexpage(1, 0, db.Books, db_filter, [func.randomblob(2)],
                                                             join_archive_read=True,
                                                             config_read_column=config.config_read_column)
         pagination = Pagination(1, config.config_books_per_page, config.config_books_per_page)
@@ -1081,9 +1096,8 @@ def author_list():
         char_list = query_char_list(db.Authors.sort, db.books_authors_link)
         # If not creating a copy, readonly databases can not display authornames with "|" in it as changing the name
         # starts a change session
-        author_copy = copy.deepcopy(entries)
-        for entry in author_copy:
-            entry.Authors.name = entry.Authors.name.replace('|', ',')
+        author_copy = [(SimpleNamespace(id=author.id, name=author.name.replace('|', ','), sort=author.sort), count)
+                       for author, count in entries]
         return render_title_template('list.html', entries=author_copy, folder='web.books_list', charlist=char_list,
                                      title="Authors", page="authorlist", data='author', order=order_no)
     else:
@@ -1421,7 +1435,7 @@ def download_link(book_id, book_format, anyname):
 @login_required_if_no_ano
 @download_required
 def send_to_ereader(book_id, book_format, convert):
-    book = calibre_db.get_book(book_id)
+    book = calibre_db.get_filtered_book(book_id)
     allowed_formats = check_send_to_ereader(book) if book else []
     is_allowed = any(
         option.get('format', '').lower() == book_format.lower() and int(option.get('convert', -1)) == convert

@@ -21,6 +21,36 @@
 var selections = [];
 var reload = false;
 
+function syncTomSelects() {
+    if (typeof TomSelect === "undefined") {
+        return;
+    }
+    $("select.multi_selector").each(function () {
+        if (!this.tomselect) {
+            new TomSelect(this, {
+                persist: false,
+                maxItems: null,
+                plugins: ['remove_button'],
+                closeAfterSelect: false,
+                create: false
+            });
+        } else {
+            this.tomselect.sync();
+        }
+    });
+}
+
+function clearTomSelects() {
+    if (typeof TomSelect === "undefined") {
+        return;
+    }
+    $("select.multi_selector").each(function () {
+        if (this.tomselect) {
+            this.tomselect.clear();
+        }
+    });
+}
+
 $(function() {
     $('#tasktable').bootstrapTable({
         striped: true
@@ -198,7 +228,14 @@ $(function() {
         }
     });
 
+    $(".remove-metadata").change(function() {
+        $("#" + $(this).data("field") + "_input").prop("disabled", this.checked);
+    });
+
     $("#edit_selected_confirm").click(function(event) {
+        let removeFields = $(".remove-metadata:checked").map(function() {
+            return $(this).data("field");
+        }).get();
         $.ajax({
             method:"post",
             contentType: "application/json; charset=utf-8",
@@ -210,10 +247,11 @@ $(function() {
                 "title_sort": $("#title_sort_input").val(),
                 "author_sort": $("#author_sort_input").val(),
                 "authors": $("#authors_input").val(),
-                "categories": $("#categories_input").val(),
-                "series": $("#series_input").val(),
-                "languages": $("#languages_input").val(),
-                "publishers": $("#publishers_input").val(),
+                "categories": removeFields.includes("categories") ? "" : $("#categories_input").val(),
+                "series": removeFields.includes("series") ? "" : $("#series_input").val(),
+                "languages": removeFields.includes("languages") ? "" : $("#languages_input").val(),
+                "publishers": removeFields.includes("publishers") ? "" : $("#publishers_input").val(),
+                "remove_fields": removeFields,
                 "comments": $("#comments_input").val().toString(),
                 "checkA": $('#autoupdate_authorsort').prop('checked'),
                 "checkT": $('#autoupdate_titlesort').prop('checked')
@@ -232,6 +270,7 @@ $(function() {
                 $("#languages_input").val("");
                 $("#publishers_input").val("");
                 $("#comments_input").val("");
+                $(".remove-metadata").prop("checked", false).trigger("change");
 
                 $("#flash_success").remove();
                 $("#flash_danger").remove();
@@ -250,6 +289,9 @@ $(function() {
                 }
                 $(".table.table-striped").bootstrapTable("refresh");
                 // handleListServerResponse(data);
+            },
+            error: function(data) {
+                handleListServerResponse([{type: "danger", message: data.responseText}]);
             }
         });
     });
@@ -455,7 +497,7 @@ $(function() {
             element = {
                 editable: {
                     mode: "inline",
-                    emptytext: "<span class='glyphicon glyphicon-plus'></span>",
+                    emptytext: "<span class='bi bi-plus-lg'></span>",
                     ajaxOptions: {
                         contentType: "application/json; charset=utf-8",
                         dataType: "json",
@@ -488,6 +530,11 @@ $(function() {
     // $.fn.editable.defaults.display = comment_display;
 
     $("#books-table").bootstrapTable({
+        iconsPrefix: "bi",
+        icons: {
+            search: "bi-search",
+            columns: "bi-layout-three-columns"
+        },
         sidePagination: "server",
         pageList: "[10, 25, 50, 100]",
         queryParams: queryParams,
@@ -834,7 +881,7 @@ $(function() {
             element = {
                 editable: {
                     mode: "inline",
-                    emptytext: "<span class='glyphicon glyphicon-plus'></span>",
+                    emptytext: "<span class='bi bi-plus-lg'></span>",
                     error: function(response) {
                         return response.responseText;
                     }
@@ -851,6 +898,11 @@ $(function() {
     });
 
     $("#user-table").bootstrapTable({
+        iconsPrefix: "bi",
+        icons: {
+            search: "bi-search",
+            columns: "bi-layout-three-columns"
+        },
         sidePagination: "server",
         queryParams: queryParams,
         pagination: true,
@@ -936,9 +988,10 @@ function handle_header_buttons () {
         $(".button_head").addClass("disabled");
         $(".multi_head").attr("aria-disabled", true);
         $(".multi_head").addClass("hidden");
-        $(".multi_selector").attr("aria-disabled", true);
-        $(".multi_selector").attr("disabled", true);
+        $("select.multi_selector").attr("aria-disabled", true);
+        $("select.multi_selector").attr("disabled", true);
         $(".header_select").attr("disabled", true);
+        syncTomSelects();
     } else {
         $(".mass_selection").removeClass("disabled");
         $(".mass_selection").attr("aria-disabled", false);
@@ -948,12 +1001,10 @@ function handle_header_buttons () {
         $(".button_head").removeClass("disabled");
         $(".multi_head").attr("aria-disabled", false);
         $(".multi_head").removeClass("hidden");
-        $(".multi_selector").attr("aria-disabled", false);
-        $(".multi_selector").removeAttr("disabled");
+        $("select.multi_selector").attr("aria-disabled", false);
+        $("select.multi_selector").removeAttr("disabled");
         $(".header_select").removeAttr("disabled");
-        if (typeof $.fn.selectpicker === "function") {
-            $('.multi_selector').selectpicker('refresh');
-        }
+        syncTomSelects();
     }
 }
 
@@ -962,7 +1013,7 @@ function TableActions (value, row) {
     return [
         "<a class=\"danger remove\"  data-value=\"" + row.id
         + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</a>"
     ].join("");
 }
@@ -971,7 +1022,7 @@ function TableActions (value, row) {
 function RestrictionActions (value, row) {
     return [
         "<div class=\"danger remove\" data-restriction-id=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -979,8 +1030,8 @@ function RestrictionActions (value, row) {
 /* Function for deleting books */
 function EbookActions (value, row) {
     return [
-        "<div class=\"book-remove\" data-toggle=\"modal\" data-target=\"#deleteModal\" data-ajax=\"1\" data-delete-id=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<div class=\"book-remove\" data-bs-toggle=\"modal\" data-bs-target=\"#deleteModal\" data-ajax=\"1\" data-delete-id=\"" + row.id + "\" title=\"Remove\">",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -989,7 +1040,7 @@ function EbookActions (value, row) {
 function UserActions (value, row) {
     return [
         "<div class=\"user-remove\" data-value=\"delete\" onclick=\"deleteUser(this, '" + row.id + "')\" data-pk=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -999,8 +1050,8 @@ function TaskActions (value, row) {
     var cancellableStats = [0, 2];
     if (row.task_id && row.is_cancellable && cancellableStats.includes(row.stat)) {
         return [
-            "<div class=\"danger task-cancel\" data-toggle=\"modal\" data-target=\"#cancelTaskModal\" data-task-id=\"" + row.task_id + "\" title=\"Cancel\">",
-            "<i class=\"glyphicon glyphicon-ban-circle\"></i>",
+            "<div class=\"danger task-cancel\" data-bs-toggle=\"modal\" data-bs-target=\"#cancelTaskModal\" data-task-id=\"" + row.task_id + "\" title=\"Cancel\">",
+            "<i class=\"bi bi-x-circle\"></i>",
             "</div>"
         ].join("");
     }
@@ -1072,8 +1123,8 @@ function loadSuccess() {
     $(".header_select").each(function() {
         $(this).prop("selectedIndex", 0);
     });
-    $('.multi_selector').selectpicker('deselectAll');
-    $('.multi_selector').selectpicker('refresh');
+    clearTomSelects();
+    syncTomSelects();
     $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").editable("disable");
     $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").hide();
     $("input[data-name='admin_role'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
@@ -1106,7 +1157,7 @@ function move_header_elements() {
             item.addClass("myselect");
         }
     });
-    $(".multi_selector").selectpicker();
+    syncTomSelects();
     if ($(".multi_head").length) {
         if (!$._data($(".multi_head").get(0), "events")) {
             // Functions have to be here, otherwise the callbacks are not fired if visible columns are changed

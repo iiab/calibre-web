@@ -139,8 +139,8 @@ def rating_stars(value):
         # previous star markup rendered nothing for zero.
         return ''
     full = max(0, min(5, int(rating)))
-    stars = '<span class="glyphicon glyphicon-star good"></span>' * full
-    stars += '<span class="glyphicon glyphicon-star-empty"></span>' * (5 - full)
+    stars = '<i class="bi bi-star-fill text-warning good"></i>' * full
+    stars += '<i class="bi bi-star"></i>' * (5 - full)
     if rating != int(rating):
         stars += '<span class="rating-value">{}</span>'.format(formatfloat(rating))
     return Markup('<span class="rating">{}</span>'.format(stars))

@@ -35,14 +35,10 @@ from .string_helper import strip_whitespaces
 
 log = logger.create()
 
-try:
-    from wand.image import Image, Color
-    from wand import version as ImageVersion
-    from wand.exceptions import PolicyError
-    use_generic_pdf_cover = False
-except (ImportError, RuntimeError) as e:
-    log.debug('Cannot import Image, generating pdf covers for pdf uploads will not work: %s', e)
-    use_generic_pdf_cover = True
+from .imagemagick import Image, Color, ImageVersion, PolicyError, use_pdf_cover, pdf_import_error
+use_generic_pdf_cover = not use_pdf_cover
+if use_generic_pdf_cover:
+    log.debug('Cannot import Image, generating pdf covers for pdf uploads will not work: %s', pdf_import_error)
 
 try:
     from pypdf import PdfReader
@@ -62,7 +58,7 @@ except ImportError as ex:
             from pypdf.generic import NullObject
             use_pdf_meta = True
         except ImportError as e:
-            log.debug('Cannot import PyPDF3/PyPDF2, extracting pdf metadata will not work: %s / %s', e)
+            log.debug('Cannot import PyPDF3/PyPDF2, extracting pdf metadata will not work: %s', e)
             use_pdf_meta = False
 
 try:
