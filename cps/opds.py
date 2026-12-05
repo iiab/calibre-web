@@ -54,7 +54,9 @@ def feed_index():
 @opds.route("/opds/osd")
 @requires_basic_auth_if_no_ano
 def feed_osd():
-    return render_xml_template('osd.xml', lang='en-EN')
+    response = render_xml_template('osd.xml', lang='en-EN')
+    response.headers["Content-Type"] = "application/opensearchdescription+xml; charset=utf-8"
+    return response
 
 
 # @opds.route("/opds/search", defaults={'query': ""})
@@ -557,7 +559,7 @@ def opds_download_link(book_id, book_format):
 @opds.route("/ajax/book/<string:uuid>", defaults={'library': ""})
 @requires_basic_auth_if_no_ano
 def get_metadata_calibre_companion(uuid, library):
-    entry = calibre_db.session.query(db.Books).filter(db.Books.uuid.like("%" + uuid + "%")).first()
+    entry = calibre_db.get_book_by_uuid(uuid)
     if entry is not None:
         js = render_template('json.txt', entry=entry)
         response = make_response(js)
@@ -580,7 +582,17 @@ def get_database_stats():
 
 @opds.route("/opds/thumb_240_240/<book_id>")
 @opds.route("/opds/cover_240_240/<book_id>")
+@requires_basic_auth_if_no_ano
+def feed_get_cover_medium(book_id):
+    return get_book_cover(book_id, constants.COVER_THUMBNAIL_MEDIUM)
+
+
 @opds.route("/opds/cover_90_90/<book_id>")
+@requires_basic_auth_if_no_ano
+def feed_get_cover_small(book_id):
+    return get_book_cover(book_id, constants.COVER_THUMBNAIL_SMALL)
+
+
 @opds.route("/opds/cover/<book_id>")
 @requires_basic_auth_if_no_ano
 def feed_get_cover(book_id):
