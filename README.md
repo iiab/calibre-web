@@ -1,4 +1,4 @@
-# Calibre-Web
+<h1><img src="https://github.com/janeczku/calibre-web/blob/master/cps/static/icon.png" alt="Logo" width="32" height="32" /> Calibre-Web</h1>
 
 Calibre-Web is a web app that offers a clean and intuitive interface for browsing, reading, and downloading eBooks using a valid [Calibre](https://calibre-ebook.com) database.
 
@@ -115,7 +115,7 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 
 ## Requirements
 
-- **Python Version**: Ensure you have Python 3.7 or newer.
+- **Python Version**: Ensure you have Python 3.10 or newer.
 - **Imagemagick**: Required for cover extraction from EPUBs. Windows users may also need to install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) for PDF cover extraction.
 - **Optional Tools**:
    - **Calibre desktop program**: Recommended for on-the-fly conversion and metadata editing. Set the path to Calibre’s converter tool on the setup page.
@@ -145,6 +145,7 @@ in your Docker run/compose file. Omit this variable for a lightweight image.
 - **Common Issues**: 
    - If you experience issues starting the application, check the log files located in the `logs` directory for error messages.
    - If eBooks fail to load, verify that the `Location of Calibre database` is correctly set and that the database file is accessible.
+   - When another Calibre process blocks `calibredb`, metadata export and conversion metadata retrieval retry up to four times with exponential backoff and jitter (7.5-9.5 seconds of total waiting). If the lock remains occupied, the original Calibre error is reported; other errors are not retried.
    - You need to enable uploads under `Basic settings` for this option to appear
 
 - **Configuration Errors**: Ensure that your Calibre database is compatible and properly formatted. Refer to the Calibre documentation for guidance on maintaining the database.

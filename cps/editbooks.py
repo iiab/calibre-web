@@ -444,9 +444,15 @@ def edit_selected_books():
     languages = d.get('languages')
     publishers = d.get('publishers')
     comments = d.get('comments')
+    remove_fields = d.get('remove_fields', [])
+    removable_fields = ('categories', 'series', 'languages', 'publishers')
+    if (not isinstance(remove_fields, list)
+            or any(field not in removable_fields for field in remove_fields)
+            or any(d.get(field) for field in remove_fields)):
+        return _("Invalid request"), 400
 
     if not (
-      title or title_sort or authors or categories or series or languages or publishers or comments) or not selections:
+      title or title_sort or authors or categories or series or languages or publishers or comments or remove_fields) or not selections:
         return _("Parameter not found"), 400
     vals = {
         "pk": selections,
@@ -475,23 +481,23 @@ def edit_selected_books():
         out = edit_book_param('authors', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
-    if categories:
-        vals['value'] = categories
+    if categories or 'categories' in remove_fields:
+        vals['value'] = categories or ''
         out = edit_book_param('tags', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
-    if series:
-        vals['value'] = series
+    if series or 'series' in remove_fields:
+        vals['value'] = series or ''
         out = edit_book_param('series', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
-    if languages:
-        vals['value'] = languages
+    if languages or 'languages' in remove_fields:
+        vals['value'] = languages or ''
         out = edit_book_param('languages', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
-    if publishers:
-        vals['value'] = publishers
+    if publishers or 'publishers' in remove_fields:
+        vals['value'] = publishers or ''
         out = edit_book_param('publishers', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
@@ -527,7 +533,7 @@ def edit_book_param(param, vals, multi=False):
     ret = {}
     out = list()
     for elem in elements:
-        book = calibre_db.get_book(elem)
+        book = calibre_db.get_filtered_book(elem, allow_show_archived=True)
         if not book:
             ret = {"success": False,
                    "msg": _("Oops! Selected book is unavailable. File does not exist or is not accessible")}
@@ -680,13 +686,15 @@ def get_sorted_entry(field, bookid):
 def simulate_merge_list_book():
     vals = request.get_json().get('Merge_books')
     if vals:
-        to_book = calibre_db.get_book(vals[0]).title
+        to_book = calibre_db.get_filtered_book(vals[0], allow_show_archived=True)
         vals.pop(0)
         if to_book:
             from_book = []
             for book_id in vals:
-                from_book.append(calibre_db.get_book(book_id).title)
-            return make_response(jsonify({'to': to_book, 'from': from_book}))
+                source_book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
+                if source_book:
+                    from_book.append(source_book.title)
+            return make_response(jsonify({'to': to_book.title, 'from': from_book}))
     return ""
 
 @editbook.route("/ajax/displayselectedbooks", methods=['POST'])
@@ -697,7 +705,9 @@ def display_selected_books():
     books = []
     if vals:
         for book_id in vals:
-            books.append(calibre_db.get_book(book_id).title)
+            book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
+            if book:
+                books.append(book.title)
         return json.dumps({'books': books})
     return ""
 
@@ -747,7 +757,7 @@ def merge_list_book():
     to_file = list()
     if vals:
         # load all formats from target book
-        to_book = calibre_db.get_book(vals[0])
+        to_book = calibre_db.get_filtered_book(vals[0], allow_show_archived=True)
         vals.pop(0)
         if to_book:
             for file in to_book.data:
@@ -756,7 +766,7 @@ def merge_list_book():
                                                 chars=96) + ' - ' + helper.get_valid_filename(to_book.authors[0].name,
                                                                                               chars=96)
             for book_id in vals:
-                from_book = calibre_db.get_book(book_id)
+                from_book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
                 if from_book:
                     for element in from_book.data:
                         if element.format not in to_file:
@@ -786,7 +796,9 @@ def table_xchange_author_title():
     if vals:
         for val in vals:
             modify_date = False
-            book = calibre_db.get_book(val)
+            book = calibre_db.get_filtered_book(val, allow_show_archived=True)
+            if not book:
+                continue
             authors = book.title
             book.authors = calibre_db.order_authors([book])
             author_names = []
@@ -870,8 +882,9 @@ def do_edit_book(book_id, upload_formats=None):
             book.has_cover = 1
             modify_date = True
 
-        # upload new covers or new file formats to google drive
-        if config.config_use_google_drive:
+        # upload new file formats to google drive (covers are uploaded directly), on plain edits the local library
+        # folder only contains the not yet committed metadata.db, which is synced after the commit below
+        if config.config_use_google_drive and upload_formats:
             gdriveutils.updateGdriveCalibreFromLocal()
 
         if to_save.get("cover_url",):
@@ -1245,8 +1258,10 @@ def delete_whole_book(book_id, book):
                 else:
                     del_cc = getattr(book, cc_string)[0]
                     getattr(book, cc_string).remove(del_cc)
-                    log.debug('remove ' + str(c.id))
-                    calibre_db.session.delete(del_cc)
+                    # text/enumeration values are shared between books: only drop an orphaned row
+                    if c.datatype in ('int', 'datetime', 'comments') or len(del_cc.books) == 0:
+                        log.debug('remove ' + str(c.id))
+                        calibre_db.session.delete(del_cc)
                     calibre_db.session.commit()
         else:
             modify_database_object([u''], getattr(book, cc_string), db.cc_classes[c.id],
@@ -1296,7 +1311,7 @@ def check_delete_book(book_id, book_format, json_response, location=""):
 
 
 def delete_book_from_UI(book_id, book_format, location=""):
-    book = calibre_db.get_book(book_id)
+    book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
     if book:
         try:
             result, error = helper.delete_book(book, config.get_book_path(), book_format=book_format.upper())
@@ -1325,7 +1340,7 @@ def delete_book_from_UI(book_id, book_format, location=""):
 
 
 def delete_book_from_table(book_id):
-    book = calibre_db.get_book(book_id)
+    book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
     if book:
         try:
             result, error = helper.delete_book(book, config.get_book_path(), book_format="")
