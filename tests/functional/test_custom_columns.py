@@ -244,6 +244,6 @@ def test_rating_stars_does_not_render_unrated_values():
     assert rating_stars(None) == ''
 
     rendered = str(rating_stars(9))
-    assert rendered.count('glyphicon-star good') == 4
-    assert rendered.count('glyphicon-star-empty') == 1
+    assert rendered.count('class="bi bi-star-fill') == 4
+    assert rendered.count('class="bi bi-star"') == 1
     assert 'rating-value' in rendered
