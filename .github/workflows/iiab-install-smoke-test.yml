@@ -53,7 +53,11 @@ jobs:
       - name: Activate virtual environment
         run: |
           sudo chown -R $USER /usr/local/calibre-web-py3
-          echo "/usr/local/calibre-web-py3/bin" >> $GITHUB_PATH
+          if [ -d /usr/local/calibre-web-py3/.venv/bin ]; then    # The venv's place in newer IIAB installs
+              echo "/usr/local/calibre-web-py3/.venv/bin" >> $GITHUB_PATH
+          else
+              echo "/usr/local/calibre-web-py3/bin" >> $GITHUB_PATH
+          fi
       - name: Install Python dependencies for testing
         uses: py-actions/py-dependency-install@v4
         with:
