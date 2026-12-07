@@ -32,6 +32,17 @@ function showElements($elements) {
     return setVisibilityState($elements, false);
 }
 
+function updateAlertText($alert, content) {
+    var text = (content || "").toString().trim();
+    $alert.text(text);
+    if (text) {
+        showElements($alert);
+    } else {
+        hideElements($alert);
+    }
+    return $alert;
+}
+
 if (typeof $.fn.modal !== "function" && window.bootstrap && window.bootstrap.Modal) {
     $.fn.modal = function modal(actionOrOptions) {
         return this.each(function() {
@@ -626,7 +637,7 @@ $(function() {
             url: getPath() + "/shutdown",
             data: JSON.stringify({"parameter":0}),
             success: function success() {
-                $("#spinner").show();
+                showElements($("#spinner"));
                 waitForAdminAlive(restartTimer);
             }
         });
@@ -643,6 +654,7 @@ $(function() {
             }
         });
     });
+
     $("#check_for_update").click(function() {
         var $this = $(this);
         var buttonText = $this.html();
@@ -667,8 +679,7 @@ $(function() {
                     if (data.update === true) {
                         hideElements($("#check_for_update"));
                         showElements($("#perform_update"));
-                        showElements($("#update_info"))
-                            .find("span").html(data.commit);
+                        updateAlertText($("#update_info"), data.commit);
 
                         data.history.forEach(function(entry) {
                             $("<tr><td>" + entry[0] + "</td><td>" + entry[1] + "</td></tr>").appendTo($("#update_table"));
