@@ -36,6 +36,9 @@
 #
 # Inspired by http://flask.pocoo.org/snippets/35/
 
+import ipaddress
+import os
+
 from . import logger
 from .reverse_proxy_auth import is_trusted_proxy_source, to_wsgi_header_key
 
@@ -58,14 +61,56 @@ class ReverseProxied(object):
         proxy_set_header X-Scheme $scheme;
         proxy_set_header X-Script-Name /myprefix;
         }
+
+    If you cannot configure these headers (for instance, if you are serving calibre-web from
+    behind an opaque TLS terminator or unconfigurable reverse proxy), then
+    you may also use optional environment variables to achieve the same
+    result.
+
+    To configure a prefix override (script name), set PROXY_SCRIPT_NAME
+    To configure a scheme override, set PROXY_SCHEME
+    To configure a host override, set PROXY_HOST
+    To configure a port override, set PROXY_PORT
+
+    When the direct peer address is listed in the "Reverse Proxy Trusted
+    IPs/CIDRs" admin setting, REMOTE_ADDR is also replaced with the first
+    address in X-Forwarded-For, so per-IP rate limiting (e.g. the Kobo sync
+    endpoint) and access logs see the real client instead of the proxy for
+    every request.
     """
 
-    def __init__(self, application):
+    def __init__(self, application,
+                 script_name=None, scheme=None, forwarded_host=None, port=None):
         self.app = application
         self.proxied = False
+        self.script_name = "/"
+
+        self.env_script = script_name or os.getenv('PROXY_SCRIPT_NAME', '')
+        self.env_scheme = scheme or os.getenv('PROXY_SCHEME', '')
+        self.env_host = forwarded_host or os.getenv('PROXY_HOST', '')
+        self.env_port = str(port or os.getenv('PROXY_PORT', '')).strip()
+
+    @staticmethod
+    def _apply_port_to_host(host, port):
+        if not host or not port:
+            return host
+        if host.startswith('['):
+            closing = host.find(']')
+            if closing != -1:
+                # IPv6 literal with optional :port suffix after the closing bracket.
+                return host[:closing + 1] + ':' + port
+            return host
+        if ':' in host:
+            return host.rsplit(':', 1)[0] + ':' + port
+        return host + ':' + port
 
     def __call__(self, environ, start_response):
         from . import config
+
+        direct_peer_addr = environ.get("REMOTE_ADDR")
+        # Always set our internal snapshot key so downstream trust checks do not
+        # depend on whether REMOTE_ADDR happened to exist in this environment.
+        environ["CW_INTERNAL_ORIG_REMOTE_ADDR"] = direct_peer_addr or ""
 
         rp_header_name = config.config_reverse_proxy_login_header_name or ""
         rp_secret_header_name = config.config_reverse_proxy_login_secret_header_name or ""
@@ -73,31 +118,57 @@ class ReverseProxied(object):
         header_keys = [(header, to_wsgi_header_key(header)) for header in header_names]
         trusted_proxy_config = config.config_reverse_proxy_trusted_ips or ""
         if config.config_allow_reverse_proxy_header_login and any(key in environ for _, key in header_keys):
-            if not is_trusted_proxy_source(environ.get("REMOTE_ADDR"), trusted_proxy_config):
+            if not is_trusted_proxy_source(direct_peer_addr, trusted_proxy_config):
                 for header_name, header_key in header_keys:
                     if header_key in environ:
                         environ.pop(header_key, None)
                         log.warning("Discarded reverse proxy auth header '%s' from untrusted source IP-address: %s",
-                                    header_name, environ.get("REMOTE_ADDR"))
+                                    header_name, direct_peer_addr)
+
+        # Only honor X-Forwarded-For when it comes from a trusted proxy (same
+        # trust boundary as the reverse proxy auth headers above), otherwise
+        # any client could spoof it. Behind an untrusted/unconfigured proxy,
+        # REMOTE_ADDR is left as the direct peer address, same as before.
+        forwarded_for = environ.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded_for and is_trusted_proxy_source(direct_peer_addr, trusted_proxy_config):
+            client_address = forwarded_for.split(",")[0].strip()
+            if client_address:
+                try:
+                    ipaddress.ip_address(client_address)
+                except ValueError:
+                    log.warning("Ignoring invalid X-Forwarded-For client address: %s", client_address)
+                else:
+                    environ["REMOTE_ADDR"] = client_address
 
         self.proxied = False
         self.script_name = "/"
-        script_name = environ.get('HTTP_X_SCRIPT_NAME', '')
+
+        script_name = environ.get('HTTP_X_SCRIPT_NAME', self.env_script)
         if script_name:
             self.proxied = True
             environ['SCRIPT_NAME'] = script_name
-            path_info = environ.get('PATH_INFO', '')
             self.script_name = script_name
+            path_info = environ.get('PATH_INFO', '')
             if path_info and path_info.startswith(script_name):
                 environ['PATH_INFO'] = path_info[len(script_name):]
 
-        scheme = environ.get('HTTP_X_SCHEME', '')
+        scheme = (
+            environ.get('HTTP_X_SCHEME', '') or
+            environ.get('HTTP_X_FORWARDED_PROTO', '')
+        ) or self.env_scheme
         if scheme:
             environ['wsgi.url_scheme'] = scheme
-        servr = environ.get('HTTP_X_FORWARDED_HOST', '')
-        if servr:
-            environ['HTTP_HOST'] = servr
+
+        host = environ.get('HTTP_X_FORWARDED_HOST', '') or self.env_host
+        host_from_proxy_or_env = bool(host)
+        if not host:
+            host = environ.get('HTTP_HOST', '')
+        host = self._apply_port_to_host(host, self.env_port)
+        if host:
+            environ['HTTP_HOST'] = host
+        if host_from_proxy_or_env or (self.env_port and host):
             self.proxied = True
+
         return self.app(environ, start_response)
 
     @property
