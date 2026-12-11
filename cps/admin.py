@@ -48,8 +48,8 @@ from sqlalchemy.sql.expression import func, or_, text
 from . import constants, logger, helper, services, cli_param, themes
 from . import db, calibre_db, ub, web_server, config, updater_thread, gdriveutils, \
     kobo_sync_status, schedule
-from .helper import check_valid_domain, send_test_mail, reset_password, generate_password_hash, check_email, \
-    valid_email, check_username
+from .helper import check_valid_domain, send_test_mail, create_password_reset_token, send_password_reset_mail, \
+    generate_password_hash, check_email, valid_email, check_username
 from .embed_helper import get_calibre_binarypath
 from .gdriveutils import is_gdrive_ready, gdrive_support
 from .binary_helper import resolve_binary_path, SUPPORTED_KEPUBIFY_BINARIES, SUPPORTED_UNRAR_BINARIES
@@ -530,7 +530,7 @@ def edit_user_table():
                                  custom_values=custom_values,
                                  translations=translations,
                                  languages=languages,
-                                 visiblility=visibility,
+                                 visibility=visibility,
                                  all_roles=constants.ALL_ROLES,
                                  kobo_support=kobo_support,
                                  sidebar_settings=constants.sidebar_settings,
@@ -772,6 +772,7 @@ def update_table_settings():
 @admin_required
 def update_view_configuration():
     to_save = request.form.to_dict()
+    previous_restricted_column = config.config_restricted_column
 
     _config_string(to_save, "config_calibre_web_title")
     _config_string(to_save, "config_columns_to_ignore")
@@ -810,6 +811,9 @@ def update_view_configuration():
 
     config.save()
     flash(_("Calibre-Web configuration updated"), category="success")
+    if previous_restricted_column != config.config_restricted_column:
+        flash(_("View restrictions may contain invalid values after changing the restricted Calibre column."),
+              category="info")
     log.debug("Calibre-Web configuration updated")
     before_request()
 
@@ -995,19 +999,24 @@ def add_user_0_restriction(res_type):
 @admin_required
 def add_restriction(res_type, user_id):
     element = request.form.to_dict()
+    try:
+        add_elements = get_restriction_add_elements(res_type)
+    except Exception as ex:
+        log.error_or_exception(ex)
+        return str(ex), 400
     if res_type == 0:  # Tags as template
         if 'submit_allow' in element:
-            config.config_allowed_tags = restriction_addition(element, config.list_allowed_tags)
+            config.config_allowed_tags = restriction_addition(add_elements, config.list_allowed_tags)
             config.save()
         elif 'submit_deny' in element:
-            config.config_denied_tags = restriction_addition(element, config.list_denied_tags)
+            config.config_denied_tags = restriction_addition(add_elements, config.list_denied_tags)
             config.save()
     if res_type == 1:  # CCustom as template
         if 'submit_allow' in element:
-            config.config_allowed_column_value = restriction_addition(element, config.list_denied_column_values)
+            config.config_allowed_column_value = restriction_addition(add_elements, config.list_allowed_column_values)
             config.save()
         elif 'submit_deny' in element:
-            config.config_denied_column_value = restriction_addition(element, config.list_allowed_column_values)
+            config.config_denied_column_value = restriction_addition(add_elements, config.list_denied_column_values)
             config.save()
     if res_type == 2:  # Tags per user
         if isinstance(user_id, int):
@@ -1015,10 +1024,10 @@ def add_restriction(res_type, user_id):
         else:
             usr = current_user
         if 'submit_allow' in element:
-            usr.allowed_tags = restriction_addition(element, usr.list_allowed_tags)
+            usr.allowed_tags = restriction_addition(add_elements, usr.list_allowed_tags)
             ub.session_commit("Changed allowed tags of user {} to {}".format(usr.name, usr.list_allowed_tags()))
         elif 'submit_deny' in element:
-            usr.denied_tags = restriction_addition(element, usr.list_denied_tags)
+            usr.denied_tags = restriction_addition(add_elements, usr.list_denied_tags)
             ub.session_commit("Changed denied tags of user {} to {}".format(usr.name, usr.list_denied_tags()))
     if res_type == 3:  # CustomC per user
         if isinstance(user_id, int):
@@ -1026,11 +1035,11 @@ def add_restriction(res_type, user_id):
         else:
             usr = current_user
         if 'submit_allow' in element:
-            usr.allowed_column_value = restriction_addition(element, usr.list_allowed_column_values)
+            usr.allowed_column_value = restriction_addition(add_elements, usr.list_allowed_column_values)
             ub.session_commit("Changed allowed columns of user {} to {}".format(usr.name,
                                                                                 usr.list_allowed_column_values()))
         elif 'submit_deny' in element:
-            usr.denied_column_value = restriction_addition(element, usr.list_denied_column_values)
+            usr.denied_column_value = restriction_addition(add_elements, usr.list_denied_column_values)
             ub.session_commit("Changed denied columns of user {} to {}".format(usr.name,
                                                                                usr.list_denied_column_values()))
     return ""
@@ -1135,6 +1144,34 @@ def list_restriction(res_type, user_id):
     return response
 
 
+@admi.route("/ajax/restrictionelements/<int:res_type>", methods=['GET'])
+@admi.route("/ajax/restrictionelements/<int:res_type>/<int:user_id>", methods=['GET'])
+@user_login_required
+@admin_required
+def list_restriction_elements(res_type, user_id=0):
+    elements = []
+    if res_type in [0, 2]:
+        tags = calibre_db.session.query(db.Tags) \
+            .join(db.books_tags_link) \
+            .join(db.Books) \
+            .filter(calibre_db.common_filters()) \
+            .group_by(text('books_tags_link.tag')) \
+            .order_by(db.Tags.name).all()
+        elements = [{"id": str(tag.id), "text": tag.name} for tag in tags if tag.name]
+    elif res_type in [1, 3]:
+        if config.config_restricted_column:
+            try:
+                values = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
+                    .order_by(db.cc_classes[config.config_restricted_column].value.asc()).all()
+            except (KeyError, AttributeError, IndexError):
+                log.error("Custom Column No.{} does not exist in calibre database".format(
+                    config.config_restricted_column))
+                return _("Custom Column No.%(column)d does not exist in calibre database",
+                         column=config.config_restricted_column), 400
+            elements = [{"id": str(value.id), "text": value.value} for value in values if value.value]
+    return make_response(jsonify(elements))
+
+
 @admi.route("/ajax/fullsync", methods=["POST"])
 @user_login_required
 def ajax_self_fullsync():
@@ -1178,12 +1215,45 @@ def check_valid_restricted_column(column):
     return True
 
 
-def restriction_addition(element, list_func):
+def get_restriction_add_elements(res_type):
+    selected_ids = request.form.getlist('add_element[]')
+    if selected_ids:
+        return resolve_restriction_elements_from_ids(res_type, selected_ids)
+
+    fallback = strip_whitespaces(request.form.get('add_element', ''))
+    return [fallback] if fallback else []
+
+
+def resolve_restriction_elements_from_ids(res_type, selected_ids):
+    if res_type in [0, 2]:
+        db_entries = calibre_db.session.query(db.Tags).filter(db.Tags.id.in_(selected_ids)).all()
+        values_by_id = {str(entry.id): entry.name for entry in db_entries if entry.name}
+        missing_ids = [element_id for element_id in selected_ids if element_id not in values_by_id]
+        if missing_ids:
+            raise Exception(_("Tag not found"))
+        return [values_by_id[element_id] for element_id in selected_ids]
+    if res_type in [1, 3]:
+        try:
+            column_entries = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
+                .filter(db.cc_classes[config.config_restricted_column].id.in_(selected_ids)).all()
+        except (KeyError, AttributeError, IndexError):
+            raise Exception(_("Custom Column No.%(column)d does not exist in calibre database",
+                              column=config.config_restricted_column))
+        values_by_id = {str(entry.id): entry.value for entry in column_entries if entry.value}
+        missing_ids = [element_id for element_id in selected_ids if element_id not in values_by_id]
+        if missing_ids:
+            raise Exception(_("Custom Column value not found"))
+        return [values_by_id[element_id] for element_id in selected_ids]
+    return []
+
+
+def restriction_addition(add_elements, list_func):
     elementlist = list_func()
     if elementlist == ['']:
         elementlist = []
-    if not element['add_element'] in elementlist:
-        elementlist += [element['add_element']]
+    for add_element in add_elements:
+        if add_element and add_element not in elementlist:
+            elementlist.append(add_element)
     return ','.join(elementlist)
 
 
@@ -1690,16 +1760,24 @@ def edit_user(user_id):
 @admin_required
 def reset_user_password(user_id):
     if current_user is not None and current_user.is_authenticated:
-        ret, message = reset_password(user_id)
-        if ret == 1:
-            log.debug("Password for user %s reset", message)
-            flash(_("Success! Password for user %(user)s reset", user=message), category="success")
-        elif ret == 0:
-            log.error("An unknown error occurred. Please try again later.")
+        existing_user = ub.session.query(ub.User).filter(ub.User.id == user_id).first()
+        if not existing_user or existing_user.name == "Guest" or not existing_user.email:
+            log.error("Could not send password reset mail for user id %s", user_id)
             flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
-        else:
+        elif not config.get_mail_server_configured():
             log.error("Please configure the SMTP mail settings.")
             flash(_("Oops! Please configure the SMTP mail settings."), category="error")
+        else:
+            token = create_password_reset_token(existing_user.id)
+            if not token:
+                log.error("Could not generate password reset token for user %s", existing_user.name)
+                flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
+            else:
+                reset_link = url_for('web.reset_password_token', token=token, _external=True)
+                send_password_reset_mail(existing_user.email, existing_user.name, reset_link, existing_user.locale)
+                log.debug("Password reset link sent for user %s", existing_user.name)
+                flash(_("Success! Password reset instructions sent to %(user)s", user=existing_user.name),
+                      category="success")
     return redirect(url_for('admin.admin'))
 
 
@@ -1979,7 +2057,7 @@ def _db_configuration_update_helper():
             return _db_configuration_result(_('DB Location is not Valid, Please Enter Correct Path'), gdrive_error)
         else:
             calibre_db.setup_db(to_save['config_calibre_dir'], ub.app_DB_path)
-        # if db changed -> delete shelfs, delete download books, delete read books, kobo sync...
+        # If DB changed -> delete shelves, delete downloaded books, delete read books, Kobo sync...
         if db_change:
             log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
             ub.session.query(ub.Downloads).delete()
@@ -2027,13 +2105,26 @@ def _configuration_update_helper():
         _config_checkbox_int(to_save, "config_uploading")
         _config_checkbox_int(to_save, "config_unicode_filename")
         _config_checkbox_int(to_save, "config_embed_metadata")
-        # Reboot on config_anonbrowse with enabled ldap, as decoraters are changed in this case
+        # Reboot on config_anonbrowse with enabled ldap, as decorators are changed in this case
         reboot_required |= (_config_checkbox_int(to_save, "config_anonbrowse")
                             and config.config_login_type == constants.LOGIN_LDAP)
         _config_checkbox_int(to_save, "config_public_reg")
         _config_checkbox_int(to_save, "config_register_email")
         reboot_required |= _config_checkbox_int(to_save, "config_kobo_sync")
         _config_int(to_save, "config_external_port")
+        try:
+            kobo_sync_limit = int(to_save.get("config_kobo_sync_limit", constants.DEFAULT_KOBO_SYNC_LIMIT))
+        except (TypeError, ValueError):
+            return _configuration_result(
+                _('Kobo sync batch size has to be between 1 and %(max)d',
+                  max=constants.MAX_KOBO_SYNC_LIMIT)
+            )
+        if not 1 <= kobo_sync_limit <= constants.MAX_KOBO_SYNC_LIMIT:
+            return _configuration_result(
+                _('Kobo sync batch size has to be between 1 and %(max)d',
+                  max=constants.MAX_KOBO_SYNC_LIMIT)
+            )
+        _config_int(to_save, "config_kobo_sync_limit")
         _config_checkbox_int(to_save, "config_kobo_proxy")
 
         if "config_upload_formats" in to_save:
@@ -2271,7 +2362,7 @@ def _delete_user(content):
     if ub.session.query(ub.User).filter(ub.User.role.op('&')(constants.ROLE_ADMIN) == constants.ROLE_ADMIN,
                                         ub.User.id != content.id).count():
         if content.name != "Guest":
-            # Delete all books in shelfs belonging to user, all shelfs of user, downloadstat of user, read status
+            # Delete all books on shelves belonging to the user, all user's shelves, download stats, read status,
             # and user itself
             ub.session.query(ub.ReadBook).filter(content.id == ub.ReadBook.user_id).delete()
             ub.session.query(ub.Downloads).filter(content.id == ub.Downloads.user_id).delete()
@@ -2331,7 +2422,7 @@ def _handle_edit_user(to_save, content, languages, translations, kobo_support):
         old_state = content.kobo_only_shelves_sync
         content.kobo_only_shelves_sync = int(to_save.get("kobo_only_shelves_sync") == "on") or 0
         # 1 -> 0: nothing has to be done
-        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelfs
+        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelves
         # which don't have to be synced have to be removed (added to Shelf archive)
         if old_state == 0 and content.kobo_only_shelves_sync == 1:
             kobo_sync_status.update_on_sync_shelfs(content.id)
