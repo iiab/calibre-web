@@ -48,6 +48,16 @@ CACHE_DIRECTORY = os.environ.get(
 # an initial metadata manifest (prior to downloading videos or media) here:
 XKLB_DB_FILE      = os.environ.get("XKLB_DB_FILE", "/library/calibre-web/xklb-metadata.db")
 
+# Let nginx serve library files via X-Accel-Redirect instead of Flask. Enabled
+# by default because nginx must provide the internal /protected-stream/ location
+# that aliases the Calibre library root (see scripts/calibre-web-nginx.conf).
+# Set CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to fall back to Flask's streaming
+# send_from_directory(), for example when running without nginx. The response
+# has no body otherwise, so this is also useful for tests that do not proxy
+# through nginx.
+X_ACCEL_REDIRECT = os.environ.get("CALIBRE_DISABLE_X_ACCEL_REDIRECT", "").strip().lower() not in \
+    ("1", "true", "yes", "on")
+
 # Maximum number of videos to download, from a playlist or channel
 MAX_VIDEOS_PER_DOWNLOAD = 100
 
