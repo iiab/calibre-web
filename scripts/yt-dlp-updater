@@ -25,10 +25,14 @@ fi
 if [ "$NEEDS_UPDATE" -eq 1 ]; then
     echo "Updating yt-dlp nightly..."
     # Update yt-dlp in the Python environment that runs lb: Calibre-Web's own
-    # (requirements.txt) when Calibre-Web runs lb-wrapper, else e.g. pipx's.
-    LB_PYTHON=$(sed -n '1s/^#!//p' "$(command -v lb)" 2>/dev/null)
-    "${LB_PYTHON:-false}" -m pip install --upgrade --pre \
-        'yt-dlp[default,curl-cffi]' yt-dlp-ejs
+    # when Calibre-Web runs lb-wrapper, else e.g. pipx's.  The .dev0 bound lets
+    # pip take yt-dlp's nightly releases, and -c keeps the other packages within
+    # what Calibre-Web's requirements.txt allows.
+    LB_PYTHON=$(dirname "$(readlink -f "$(command -v lb || echo /nonexistent)")")/python3
+    CONSTRAINTS=()
+    [ -f "$SCRIPT_DIR/../requirements.txt" ] && CONSTRAINTS=(-c "$SCRIPT_DIR/../requirements.txt")
+    "$LB_PYTHON" -m pip install --upgrade "${CONSTRAINTS[@]}" \
+        'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs
 
     if [ $? -eq 0 ]; then
         touch "$TIMESTAMP_FILE"

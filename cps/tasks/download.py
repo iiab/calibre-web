@@ -19,10 +19,13 @@ VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
 
 
 def lb_wrapper_env():
-    """Put the folder of the running Python first on PATH, so lb-wrapper uses
-    the lb and yt-dlp installed with Calibre-Web from requirements.txt."""
+    """In a virtual environment, put its bin folder first on PATH, so lb-wrapper
+    uses the lb and yt-dlp installed with Calibre-Web from requirements.txt."""
     env = os.environ.copy()
-    env["PATH"] = os.pathsep.join(filter(None, [os.path.dirname(sys.executable), env.get("PATH")]))
+    path = env.get("PATH") or os.defpath
+    if sys.prefix != sys.base_prefix:
+        path = os.pathsep.join([os.path.dirname(sys.executable), path])
+    env["PATH"] = path
     return env
 
 
