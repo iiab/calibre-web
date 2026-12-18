@@ -24,8 +24,10 @@ fi
 
 if [ "$NEEDS_UPDATE" -eq 1 ]; then
     echo "Updating yt-dlp nightly..."
-    # https://github.com/iiab/iiab/blob/690505daf540b2013a69a9368dd76e3d421d6cb6/roles/calibre-web/tasks/install.yml#L103
-    pipx inject --pip-args="--upgrade --pre" -f library \
+    # Update yt-dlp in the Python environment that runs lb: Calibre-Web's own
+    # (requirements.txt) when Calibre-Web runs lb-wrapper, else e.g. pipx's.
+    LB_PYTHON=$(sed -n '1s/^#!//p' "$(command -v lb)" 2>/dev/null)
+    "${LB_PYTHON:-false}" -m pip install --upgrade --pre \
         'yt-dlp[default,curl-cffi]' yt-dlp-ejs
 
     if [ $? -eq 0 ]; then
