@@ -172,7 +172,7 @@ class TaskMetadataExtract(CalibreTask):
     def run(self, worker_thread):
         self.worker_thread = worker_thread
         log.info("Starting to fetch metadata for URL: %s", self.media_url)
-        self.end_time = datetime.now(timezone.utc)
+        self.end_time = None  # the run time then counts while the task runs
         self.stat = STAT_STARTED
         self.progress = 0
 
