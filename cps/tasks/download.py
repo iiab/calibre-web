@@ -176,7 +176,7 @@ class TaskDownload(CalibreTask):
         from cps.editbooks import move_mediafile  # editbooks imports this module
         ub_session = ub.init_db_thread()
         try:
-            user = ub_session.query(ub.User).filter(ub.User.name == self.current_user_name).one()
+            user = task_user(ub_session, self.current_user_name)
             with app.test_request_context():
                 g._login_user = user  # the upload code reads current_user
                 g.media_task = True
@@ -223,3 +223,19 @@ def url_link(url):
     if re.match(r"https?://", url, re.IGNORECASE):
         return Markup('<a href="{0}" target="_blank">{0}</a>').format(url)
     return escape(url)
+
+
+def guest_user(ub_session):
+    from cps.constants import ROLE_ANONYMOUS
+    return ub_session.query(ub.User).filter(ub.User.role.op('&')(ROLE_ANONYMOUS) == ROLE_ANONYMOUS).first()
+
+
+def task_user(ub_session, user_name):
+    """The user who asked for the task, or Guest if that account was renamed or deleted since"""
+    return ub_session.query(ub.User).filter(ub.User.name == user_name).first() or guest_user(ub_session)
+
+
+def lb_address(url):
+    """The address as lb-wrapper takes it: an older lb-wrapper, which stays installed until the
+    calibre-web role is installed again, places it between single quotes"""
+    return url.replace("'", "%27")

@@ -41,9 +41,10 @@ from sqlalchemy.sql.expression import func
 from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status
 from .clean_html import clean_string
 from . import config, ub, db, calibre_db
-from .services.worker import WorkerThread
+from .services.worker import WorkerThread, TaskMarkup
 from .tasks.upload import TaskUpload
 from .tasks.metadata_extract import TaskMetadataExtract
+from .tasks.download import lb_address
 from .render_template import render_title_template
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .kobo_sync_status import change_archived_books
@@ -155,7 +156,7 @@ def upload():
                 if error:
                     flash(error, category="error")
                 link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book_id), escape(title))
-                upload_text = Markup(_("File %(file)s uploaded", file=link))
+                upload_text = TaskMarkup(N_("File %(file)s uploaded", file=link))
                 WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(title)))
                 helper.add_book_to_thumbnail_cache(book_id)
 
@@ -188,7 +189,7 @@ def media():
         return True
 
     if request.method == "POST" and "mediaURL" in request.form:
-        media_url = request.form["mediaURL"]
+        media_url = lb_address(request.form["mediaURL"])
 
         # Only a web address, as the page asks: a value that starts with "-" would reach lb as an option
         if media_url.lower().startswith(("http://", "https://")) and request_media_download(media_url):
@@ -1705,7 +1706,7 @@ def upload_book_formats(requested_files, book, book_id, no_cover=True):
 
             # Queue uploader info
             link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book.id), escape(book.title))
-            upload_text = Markup(_("File format %(ext)s added to %(book)s", ext=escape(file_ext.upper()), book=link))
+            upload_text = TaskMarkup(N_("File format %(ext)s added to %(book)s", ext=escape(file_ext.upper()), book=link))
             WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(book.title)))
             meta = uploader.process(
                 saved_filename,

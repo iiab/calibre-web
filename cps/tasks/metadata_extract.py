@@ -5,7 +5,7 @@ from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 from markupsafe import Markup
 from cps import ub
-from cps.tasks.download import url_link
+from cps.tasks.download import url_link, guest_user
 
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD
 from cps.services.worker import WorkerThread
@@ -87,7 +87,8 @@ class TaskMetadataExtract(CalibreTask):
             rows = conn.execute(query).fetchall()
             requested_urls = {}
             for path, duration, live_status in rows:
-                if duration is not None and duration > 0:
+                # An address with a single quote is listed as unavailable: see lb_address()
+                if duration is not None and duration > 0 and "'" not in path:
                     requested_urls[path] = {"duration": duration, "live_status": live_status}
                 else:
                     self.unavailable.append(path)
@@ -98,10 +99,10 @@ class TaskMetadataExtract(CalibreTask):
             return {}
 
     def _create_shelf(self):
-        """Create the playlist's public shelf, owned by the user who asked for the playlist"""
+        """Create the playlist's public shelf, owned by Guest, so it stays when the account that asked for it is deleted"""
         ub_session = ub.init_db_thread()
         try:
-            user = ub_session.query(ub.User).filter(ub.User.name == self.current_user_name).one()
+            guest = guest_user(ub_session)
             shelf_title = self.shelf_title
             suffix = 1
             while ub_session.query(ub.Shelf).filter((ub.Shelf.name == shelf_title) & (ub.Shelf.is_public == 1)).first():
@@ -110,7 +111,7 @@ class TaskMetadataExtract(CalibreTask):
             shelf_object = ub.Shelf()
             shelf_object.name = shelf_title
             shelf_object.is_public = 1
-            shelf_object.user_id = user.id
+            shelf_object.user_id = guest.id
             ub_session.add(shelf_object)
             ub_session.commit()
             self.shelf_id = shelf_object.id

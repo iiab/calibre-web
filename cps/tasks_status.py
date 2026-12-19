@@ -25,7 +25,7 @@ from babel.units import format_unit
 from . import logger
 from .render_template import render_title_template
 from .services.worker import WorkerThread, STAT_WAITING, STAT_FAIL, STAT_STARTED, STAT_FINISH_SUCCESS, STAT_ENDED, \
-    STAT_CANCELLED
+    STAT_CANCELLED, TaskMarkup
 from .usermanagement import user_login_required
 
 tasks = Blueprint('tasks', __name__)
@@ -91,6 +91,8 @@ def render_task_status(tasklist):
 
 # prevent xss: a task's texts are shown as text, unless the task built them as markup
 def task_text(text):
+    if isinstance(text, TaskMarkup):
+        return Markup(str(text))
     return text if isinstance(text, Markup) else escape(str(text))
 
 
