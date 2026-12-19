@@ -3,10 +3,11 @@ import re
 import requests
 import select
 import sqlite3
+import sys
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 
-from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO
+from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO, LB_WRAPPER
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.subproc_wrapper import process_open
 from .. import logger
@@ -15,6 +16,17 @@ from time import sleep
 log = logger.create()
 
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
+
+
+def lb_wrapper_env():
+    """In a virtual environment, put its bin folder first on PATH, so lb-wrapper
+    uses the lb and yt-dlp installed with Calibre-Web from requirements.txt."""
+    env = os.environ.copy()
+    path = env.get("PATH") or os.defpath
+    if sys.prefix != sys.base_prefix:
+        path = os.pathsep.join([os.path.dirname(sys.executable), path])
+    env["PATH"] = path
+    return env
 
 
 def find_downloaded_video(book_path):
@@ -48,15 +60,13 @@ class TaskDownload(CalibreTask):
         self.stat = STAT_STARTED
         self.progress = 0
 
-        lb_executable = os.getenv("LB_WRAPPER", "lb-wrapper")
-
         if self.media_url:
-            subprocess_args = [lb_executable, "dl", self.media_url]
+            subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
             # Execute the download process using process_open
             try:
-                p = process_open(subprocess_args, newlines=True)
+                p = process_open(subprocess_args, env=lb_wrapper_env(), newlines=True)
 
                 # Define the patterns for the subprocess output
                 # Equivalent Regex's: https://github.com/iiab/calibre-web/blob/8684ffb491244e15ab927dfb390114240e483eb3/scripts/lb-wrapper#L59-L60
