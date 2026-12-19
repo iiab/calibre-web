@@ -40,7 +40,7 @@ from sqlalchemy.sql.expression import true, false, and_, or_, text, func
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash
-from markupsafe import escape
+from markupsafe import escape, Markup
 from urllib.parse import quote
 
 try:
@@ -101,8 +101,8 @@ def convert_book_format(book_id, calibre_path, old_book_format, new_book_format,
         settings['body'] = _('This Email has been sent via Calibre-Web.')
     else:
         settings = dict()
-    link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book.id), escape(book.title))  # prevent xss
-    txt = "{} -> {}: {}".format(
+    link = Markup('<a href="{}">{}</a>').format(url_for('web.show_book', book_id=book.id), book.title)  # prevent xss
+    txt = Markup("{} -> {}: {}").format(
            old_book_format.upper(),
            new_book_format.upper(),
            link)
@@ -247,7 +247,7 @@ def send_mail(book_id, book_format, convert, ereader_mail, calibrepath, user_id)
         if entry.format.upper() == book_format.upper():
             converted_file_name = entry.name + '.' + book_format.lower()
             link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book_id), escape(book.title))
-            email_text = N_("%(book)s send to eReader", book=link)
+            email_text = Markup(_("%(book)s send to eReader", book=link))
             for email in ereader_mail.split(','):
                 email = strip_whitespaces(email)
                 WorkerThread.add(user_id, TaskEmail(_("Send to eReader"), book.path, converted_file_name,

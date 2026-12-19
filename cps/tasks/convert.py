@@ -20,7 +20,6 @@ import os
 import re
 import glob
 from shutil import copyfile, copyfileobj
-from markupsafe import escape
 from time import time
 from uuid import uuid4
 
@@ -111,7 +110,8 @@ class TaskConvert(CalibreTask):
                 # if we're sending to E-Reader after converting, create a one-off task and run it immediately
                 # todo: figure out how to incorporate this into the progress
                 try:
-                    EmailText = N_(u"%(book)s send to E-Reader", book=escape(self.title))
+                    # The Tasks table shows it as text, translated when it is shown
+                    EmailText = N_(u"%(book)s send to E-Reader", book=self.title)
                     for email in self.ereader_mail.split(','):
                         email = strip_whitespaces(email)
                         worker_thread.add(self.user, TaskEmail(self.settings['subject'],

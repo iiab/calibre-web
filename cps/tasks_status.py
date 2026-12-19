@@ -14,7 +14,7 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from markupsafe import escape
+from markupsafe import escape, Markup
 
 from flask import Blueprint, jsonify
 from .cw_login import current_user
@@ -74,7 +74,7 @@ def render_task_status(tasklist):
                 else:
                     ret['status'] = _('Unknown Status')
 
-            ret['taskMessage'] = "{}: {}".format(task.name, task.message) if task.message else task.name
+            ret['taskMessage'] = "{}: {}".format(task.name, task_text(task.message)) if task.message else task.name
             ret['progress'] = "{} %".format(int(task.progress * 100))
             ret['user'] = escape(user)  # prevent xss
 
@@ -82,11 +82,16 @@ def render_task_status(tasklist):
             ret['task_id'] = task.id
             ret['stat'] = task.stat
             ret['is_cancellable'] = task.is_cancellable
-            ret['error'] = task.error
+            ret['error'] = task_text(task.error) if task.error else task.error
 
             rendered_tasklist.append(ret)
 
     return rendered_tasklist
+
+
+# prevent xss: a task's texts are shown as text, unless the task built them as markup
+def task_text(text):
+    return text if isinstance(text, Markup) else escape(str(text))
 
 
 # helper function for displaying the runtime of tasks
