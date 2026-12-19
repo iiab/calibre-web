@@ -23,7 +23,9 @@
 import os
 import re
 import json
+import ipaddress
 import operator
+import shutil
 import time
 import sys
 import string
@@ -32,27 +34,31 @@ from datetime import time as datetime_time
 from functools import wraps
 from urllib.parse import urlparse
 
-from flask import Blueprint, flash, redirect, url_for, abort, request, make_response, send_from_directory, g, Response
+from flask import Blueprint, flash, redirect, url_for, abort, request, make_response, \
+    send_from_directory, g, jsonify
 from markupsafe import Markup
 from .cw_login import current_user
 from flask_babel import gettext as _
 from flask_babel import get_locale, format_time, format_datetime, format_timedelta
 from sqlalchemy import and_
 from sqlalchemy.orm.attributes import flag_modified
-from sqlalchemy.exc import IntegrityError, OperationalError, InvalidRequestError
+from sqlalchemy.exc import IntegrityError, OperationalError, InvalidRequestError, ArgumentError
 from sqlalchemy.sql.expression import func, or_, text
 
-from . import constants, logger, helper, services, cli_param
+from . import constants, logger, helper, services, cli_param, themes
 from . import db, calibre_db, ub, web_server, config, updater_thread, gdriveutils, \
     kobo_sync_status, schedule
-from .helper import check_valid_domain, send_test_mail, reset_password, generate_password_hash, check_email, \
-    valid_email, check_username
+from .helper import check_valid_domain, send_test_mail, create_password_reset_token, send_password_reset_mail, \
+    generate_password_hash, check_email, valid_email, check_username
 from .embed_helper import get_calibre_binarypath
 from .gdriveutils import is_gdrive_ready, gdrive_support
+from .binary_helper import resolve_binary_path, SUPPORTED_KEPUBIFY_BINARIES, SUPPORTED_UNRAR_BINARIES
 from .render_template import render_title_template, get_sidebar_config
+from .reverse_proxy_auth import is_valid_header_name
 from .services.worker import WorkerThread
+from .subproc_wrapper import process_open
 from .usermanagement import user_login_required
-from .babel import get_available_translations, get_available_locale, get_user_locale_language
+from .cw_babel import get_available_translations, get_available_locale, get_user_locale_language
 from . import debug_info
 from .string_helper import strip_whitespaces
 
@@ -86,6 +92,7 @@ except ImportError as err:
     oauth_check = {}
 
 admi = Blueprint('admin', __name__)
+SUPPORTED_CUSTOM_PROPERTY_TYPES = ('text', 'int', 'float', 'bool', 'datetime', 'enumeration', 'rating')
 
 
 def admin_required(f):
@@ -100,6 +107,120 @@ def admin_required(f):
         abort(403)
 
     return inner
+
+
+def _custom_property_type_choices():
+    return [
+        ('text', _("Text")),
+        ('int', _("Integer")),
+        ('float', _("Decimal")),
+        ('bool', _("Yes/No")),
+        ('datetime', _("Date")),
+        ('enumeration', _("Choice list")),
+        ('rating', _("Rating")),
+    ]
+
+
+def _default_custom_property_form():
+    return {
+        'label': '',
+        'name': '',
+        'datatype': 'text',
+        'is_multiple': False,
+        'enum_values': '',
+    }
+
+
+def _get_calibredb_binary():
+    configured_path = get_calibre_binarypath("calibredb")
+    if configured_path and os.path.isfile(configured_path):
+        return configured_path
+    return shutil.which("calibredb")
+
+
+def _render_custom_properties(form_data=None):
+    custom_columns = calibre_db.session.query(db.CustomColumns).order_by(db.CustomColumns.id).all()
+    sidebar_settings = config.config_custom_sidebar_columns or {}
+    for column in custom_columns:
+        column.supported_in_cw = column.datatype not in db.cc_exceptions
+        str_id = str(column.id)
+        if str_id in sidebar_settings:
+            column.show_in_sidebar = sidebar_settings[str_id]
+        else:
+            column.show_in_sidebar = column.datatype in ('text', 'enumeration', 'rating')
+    return render_title_template(
+        "custom_properties.html",
+        custom_columns=custom_columns,
+        property_types=_custom_property_type_choices(),
+        form_data=form_data or _default_custom_property_form(),
+        title=_("Custom Properties"),
+        page="customproperties"
+    )
+
+
+def _create_custom_property():
+    form_data = _default_custom_property_form()
+    form_data.update({
+        'label': strip_whitespaces(request.form.get("label", "")),
+        'name': strip_whitespaces(request.form.get("name", "")),
+        'datatype': request.form.get("datatype", "text"),
+        'is_multiple': bool(request.form.get("is_multiple")),
+        'enum_values': request.form.get("enum_values", ""),
+    })
+
+    if not form_data["label"] or not form_data["name"]:
+        flash(_("Please provide both a property label and display name."), category="error")
+        return _render_custom_properties(form_data)
+    if not re.match(r'^[a-z][a-z0-9_]*$', form_data["label"]):
+        flash(_("The property label must start with a letter and use only lowercase letters, numbers, and underscores."),
+              category="error")
+        return _render_custom_properties(form_data)
+    if form_data["datatype"] not in SUPPORTED_CUSTOM_PROPERTY_TYPES:
+        flash(_("The selected property type is not supported."), category="error")
+        return _render_custom_properties(form_data)
+    if form_data["datatype"] != 'text':
+        form_data["is_multiple"] = False
+
+    display = {}
+    if form_data["datatype"] == 'enumeration':
+        enum_values = [strip_whitespaces(value) for value in form_data["enum_values"].split(',')]
+        enum_values = [value for value in helper.uniq(enum_values) if value]
+        if not enum_values:
+            flash(_("Choice list properties need at least one option."), category="error")
+            return _render_custom_properties(form_data)
+        display["enum_values"] = enum_values
+
+    calibredb_binary = _get_calibredb_binary()
+    if not calibredb_binary:
+        flash(_("Calibre's calibredb binary could not be found. Configure the Calibre binaries path or install calibre."),
+              category="error")
+        return _render_custom_properties(form_data)
+
+    my_env = os.environ.copy()
+    library_path = config.get_book_path() or config.config_calibre_dir
+    if not library_path:
+        flash(_("Calibre library path is not configured."), category="error")
+        return _render_custom_properties(form_data)
+    if config.config_calibre_split:
+        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
+    command = [calibredb_binary, 'add_custom_column', '--display', json.dumps(display), '--with-library', library_path]
+    if form_data["is_multiple"]:
+        command.append('--is-multiple')
+    command.extend([form_data["label"], form_data["name"], form_data["datatype"]])
+
+    quotes = [0, 3, 5, len(command) - 2]
+    process = process_open(command, quotes=quotes, env=my_env)
+    output, error = process.communicate()
+    if process.returncode != 0:
+        flash((error or output or _("Failed to create the custom property.")).strip(), category="error")
+        return _render_custom_properties(form_data)
+
+    old_session = g.pop("lib_sql", None)
+    if old_session:
+        old_session.remove()
+    calibre_db.reconnect_db(config, ub.app_DB_path)
+    flash(_("Custom property %(name)s created successfully.", name=form_data["name"]), category="success")
+    return redirect(url_for('admin.custom_properties'))
 
 
 @admi.before_app_request
@@ -117,8 +238,10 @@ def before_request():
     g.allow_anonymous = config.config_anonbrowse
     g.allow_upload = config.config_uploading
     g.current_theme = config.config_theme
+    g.themes = themes.get_available_themes()
+    g.theme = themes.get_theme(config.config_theme)
     g.config_authors_max = config.config_authors_max
-    if '/static/' not in request.path and not config.db_configured and \
+    if ('/static/' not in request.path and not config.db_configured and
         request.endpoint not in ('admin.ajax_db_config',
                                  'admin.simulatedbchange',
                                  'admin.db_configuration',
@@ -126,7 +249,7 @@ def before_request():
                                  'web.login_post',
                                  'web.logout',
                                  'admin.load_dialogtexts',
-                                 'admin.ajax_pathchooser'):
+                                 'admin.ajax_pathchooser')):
         return redirect(url_for('admin.db_configuration'))
 
 
@@ -144,7 +267,6 @@ def shutdown():
     show_text = {}
     if task in (0, 1):  # valid commandos received
         # close all database connections
-        calibre_db.dispose()
         ub.dispose()
 
         if task == 0:
@@ -189,8 +311,8 @@ def reconnect():
 
 
 @admi.route("/ajax/updateThumbnails", methods=['POST'])
-@admin_required
 @user_login_required
+@admin_required
 def update_thumbnails():
     content = config.get_scheduled_task_settings()
     if content['schedule_generate_book_covers']:
@@ -241,6 +363,88 @@ def db_configuration():
         return _db_configuration_update_helper()
     return _db_configuration_result()
 
+
+@admi.route("/admin/customproperties", methods=["GET", "POST"])
+@user_login_required
+@admin_required
+def custom_properties():
+    if request.method == "POST":
+        return _create_custom_property()
+    return _render_custom_properties()
+
+
+@admi.route("/admin/customproperty/delete/<label>", methods=["POST"])
+@user_login_required
+@admin_required
+def custom_property_delete(label):
+    calibredb_binary = _get_calibredb_binary()
+    if not calibredb_binary:
+        flash(_("Calibre's calibredb binary could not be found. Configure the Calibre binaries path or install calibre."),
+              category="error")
+        return redirect(url_for('admin.custom_properties'))
+
+    my_env = os.environ.copy()
+    library_path = config.get_book_path() or config.config_calibre_dir
+    if not library_path:
+        flash(_("Calibre library path is not configured."), category="error")
+        return redirect(url_for('admin.custom_properties'))
+    if config.config_calibre_split:
+        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
+
+    command = [calibredb_binary, 'remove_custom_column', '--force', '--with-library', library_path, label]
+    
+    quotes = [0, 4]
+    process = process_open(command, quotes=quotes, env=my_env)
+    output, error = process.communicate()
+    if process.returncode != 0:
+        flash((error or output or _("Failed to delete the custom property.")).strip(), category="error")
+        return redirect(url_for('admin.custom_properties'))
+
+    old_session = g.pop("lib_sql", None)
+    if old_session:
+        old_session.remove()
+    calibre_db.reconnect_db(config, ub.app_DB_path)
+    flash(_("Custom property deleted successfully."), category="success")
+    return redirect(url_for('admin.custom_properties'))
+
+
+@admi.route("/admin/customproperty/edit/<label>", methods=["POST"])
+@user_login_required
+@admin_required
+def custom_property_edit(label):
+    new_name = request.form.get("name", "").strip()
+    if not new_name:
+        flash(_("Please provide a display name."), category="error")
+        return redirect(url_for('admin.custom_properties'))
+        
+    column = calibre_db.session.query(db.CustomColumns).filter(db.CustomColumns.label == label).first()
+    if not column:
+        flash(_("Custom property not found."), category="error")
+        return redirect(url_for('admin.custom_properties'))
+        
+    column.name = new_name
+    calibre_db.session.commit()
+    
+    flash(_("Custom property %(name)s updated successfully.", name=new_name), category="success")
+    return redirect(url_for('admin.custom_properties'))
+
+@admi.route("/admin/customproperty/toggle_sidebar/<int:column_id>", methods=["POST"])
+@user_login_required
+@admin_required
+def custom_property_toggle_sidebar(column_id):
+    column = calibre_db.session.query(db.CustomColumns).filter(db.CustomColumns.id == column_id).first()
+    if not column:
+        return "", 404
+        
+    val = request.form.get("show_in_sidebar") == "true"
+    sidebar_settings = config.config_custom_sidebar_columns or {}
+    # Create a new dict because SQLAlchemy JSON columns don't detect in-place dict modifications reliably
+    new_settings = dict(sidebar_settings)
+    new_settings[str(column.id)] = val
+    config.config_custom_sidebar_columns = new_settings
+    config.save()
+    
+    return "", 200
 
 @admi.route("/admin/config", methods=["GET"])
 @user_login_required
@@ -306,7 +510,15 @@ def edit_user_table():
         .group_by(text('books_tags_link.tag')) \
         .order_by(db.Tags.name).all()
     if config.config_restricted_column:
-        custom_values = calibre_db.session.query(db.cc_classes[config.config_restricted_column]).all()
+        try:
+            custom_values = calibre_db.session.query(db.cc_classes[config.config_restricted_column]).all()
+        except (KeyError, AttributeError, IndexError):
+            custom_values = []
+            log.error("Custom Column No.{} does not exist in calibre database".format(
+                config.config_restricted_column))
+            flash(_("Custom Column No.%(column)d does not exist in calibre database",
+                    column=config.config_restricted_column),
+                  category="error")
     else:
         custom_values = []
     if not config.config_anonbrowse:
@@ -318,7 +530,7 @@ def edit_user_table():
                                  custom_values=custom_values,
                                  translations=translations,
                                  languages=languages,
-                                 visiblility=visibility,
+                                 visibility=visibility,
                                  all_roles=constants.ALL_ROLES,
                                  kobo_support=kobo_support,
                                  sidebar_settings=constants.sidebar_settings,
@@ -341,8 +553,9 @@ def list_users():
         if sort not in ub.User.__table__.columns.keys():
             sort = "id"
     order = request.args.get("order", "").lower()
-
     if sort != "state" and order:
+        if not order in ["asc", "desc"]:
+            order = "asc"
         order = text(sort + " " + order)
     elif not state:
         order = ub.User.id.asc()
@@ -371,29 +584,25 @@ def list_users():
             user.default = get_user_locale_language(user.default_language)
 
     table_entries = {'totalNotFiltered': total_count, 'total': filtered_count, "rows": users}
-    js_list = json.dumps(table_entries, cls=db.AlchemyEncoder)
-    response = make_response(js_list)
-    response.headers["Content-Type"] = "application/json; charset=utf-8"
-    return response
+    return make_response(json.dumps(table_entries, cls=db.AlchemyEncoder))
 
 
 @admi.route("/ajax/deleteuser", methods=['POST'])
 @user_login_required
 @admin_required
 def delete_user():
-    user_ids = request.form.to_dict(flat=False)
-    users = None
+    user_ids = request.get_json().get("userid")
     message = ""
-    if "userid[]" in user_ids:
-        users = ub.session.query(ub.User).filter(ub.User.id.in_(user_ids['userid[]'])).all()
-    elif "userid" in user_ids:
-        users = ub.session.query(ub.User).filter(ub.User.id == user_ids['userid'][0]).all()
+    try:
+        users = ub.session.query(ub.User).filter(ub.User.id.in_(user_ids)).all()
+    except (ArgumentError):
+        users = None
     count = 0
     errors = list()
     success = list()
     if not users:
         log.error("User not found")
-        return Response(json.dumps({'type': "danger", 'message': _("User not found")}), mimetype='application/json')
+        return make_response(jsonify(type="danger", message=_("User not found")))
     for user in users:
         try:
             message = _delete_user(user)
@@ -403,13 +612,13 @@ def delete_user():
             errors.append({'type': "danger", 'message': str(ex)})
 
     if count == 1:
-        log.info("User {} deleted".format(user_ids))
+        log.info("User {} deleted".format(user_ids[0]))
         success = [{'type': "success", 'message': message}]
     elif count > 1:
-        log.info("Users {} deleted".format(user_ids))
+        log.info("Users {} deleted".format(", ".join([str(user_id) for user_id in user_ids])))
         success = [{'type': "success", 'message': _("{} users deleted successfully").format(count)}]
     success.extend(errors)
-    return Response(json.dumps(success), mimetype='application/json')
+    return make_response(jsonify(success))
 
 
 @admi.route("/ajax/getlocale")
@@ -421,7 +630,7 @@ def table_get_locale():
     current_locale = get_locale()
     for loc in locale:
         ret.append({'value': str(loc), 'text': loc.get_language_name(current_locale)})
-    return json.dumps(ret)
+    return json.dumps(sorted(ret, key=lambda x: x['text']))
 
 
 @admi.route("/ajax/getdefaultlanguage")
@@ -433,7 +642,7 @@ def table_get_default_lang():
     ret.append({'value': 'all', 'text': _('Show All')})
     for lang in languages:
         ret.append({'value': lang.lang_code, 'text': lang.name})
-    return json.dumps(ret)
+    return json.dumps(sorted(ret, key=lambda x: x['text']))
 
 
 @admi.route("/ajax/editlistusers/<param>", methods=['POST'])
@@ -491,10 +700,10 @@ def edit_list_user(param):
                                 if not ub.session.query(ub.User). \
                                     filter(ub.User.role.op('&')(constants.ROLE_ADMIN) == constants.ROLE_ADMIN,
                                            ub.User.id != user.id).count():
-                                    return Response(
-                                        json.dumps([{'type': "danger",
+                                    return make_response(
+                                        jsonify([{'type': "danger",
                                                      'message': _("No admin user remaining, can't remove admin role",
-                                                                  nick=user.name)}]), mimetype='application/json')
+                                                                  nick=user.name)}]))
                             user.role &= ~value
                         else:
                             raise Exception(_("Value has to be true or false"))
@@ -563,6 +772,7 @@ def update_table_settings():
 @admin_required
 def update_view_configuration():
     to_save = request.form.to_dict()
+    previous_restricted_column = config.config_restricted_column
 
     _config_string(to_save, "config_calibre_web_title")
     _config_string(to_save, "config_columns_to_ignore")
@@ -581,6 +791,10 @@ def update_view_configuration():
         return view_configuration()
     _config_int(to_save, "config_restricted_column")
 
+    if not themes.is_valid_theme(to_save.get("config_theme", "0")):
+        flash(_("Invalid Theme"), category="error")
+        log.debug("Invalid Theme")
+        return view_configuration()
     _config_int(to_save, "config_theme")
     _config_int(to_save, "config_random_books")
     _config_int(to_save, "config_books_per_page")
@@ -597,6 +811,9 @@ def update_view_configuration():
 
     config.save()
     flash(_("Calibre-Web configuration updated"), category="success")
+    if previous_restricted_column != config.config_restricted_column:
+        flash(_("View restrictions may contain invalid values after changing the restricted Calibre column."),
+              category="info")
     log.debug("Calibre-Web configuration updated")
     before_request()
 
@@ -613,6 +830,8 @@ def load_dialogtexts(element_id):
         texts["main"] = _('Do you really want to delete this domain?')
     elif element_id == "btndeluser":
         texts["main"] = _('Do you really want to delete this user?')
+    elif element_id == "btndelbook":
+        texts["main"] = _('Do you really want to delete this book?')
     elif element_id == "delete_shelf":
         texts["main"] = _('Are you sure you want to delete this shelf?')
     elif element_id == "select_locale":
@@ -621,6 +840,10 @@ def load_dialogtexts(element_id):
         texts["main"] = _('Are you sure you want to change visible book languages for selected user(s)?')
     elif element_id == "role":
         texts["main"] = _('Are you sure you want to change the selected role for the selected user(s)?')
+    elif element_id == "archive_books":
+        texts["main"] = _('Are you sure you want to change the archive status for the selected book(s)?')
+    elif element_id == "read_books":
+        texts["main"] = _('Are you sure you want to change the read status for the selected book(s)?')
     elif element_id == "restrictions":
         texts["main"] = _('Are you sure you want to change the selected restrictions for the selected user(s)?')
     elif element_id == "sidebar_view":
@@ -776,19 +999,24 @@ def add_user_0_restriction(res_type):
 @admin_required
 def add_restriction(res_type, user_id):
     element = request.form.to_dict()
+    try:
+        add_elements = get_restriction_add_elements(res_type)
+    except Exception as ex:
+        log.error_or_exception(ex)
+        return str(ex), 400
     if res_type == 0:  # Tags as template
         if 'submit_allow' in element:
-            config.config_allowed_tags = restriction_addition(element, config.list_allowed_tags)
+            config.config_allowed_tags = restriction_addition(add_elements, config.list_allowed_tags)
             config.save()
         elif 'submit_deny' in element:
-            config.config_denied_tags = restriction_addition(element, config.list_denied_tags)
+            config.config_denied_tags = restriction_addition(add_elements, config.list_denied_tags)
             config.save()
     if res_type == 1:  # CCustom as template
         if 'submit_allow' in element:
-            config.config_allowed_column_value = restriction_addition(element, config.list_denied_column_values)
+            config.config_allowed_column_value = restriction_addition(add_elements, config.list_allowed_column_values)
             config.save()
         elif 'submit_deny' in element:
-            config.config_denied_column_value = restriction_addition(element, config.list_allowed_column_values)
+            config.config_denied_column_value = restriction_addition(add_elements, config.list_denied_column_values)
             config.save()
     if res_type == 2:  # Tags per user
         if isinstance(user_id, int):
@@ -796,10 +1024,10 @@ def add_restriction(res_type, user_id):
         else:
             usr = current_user
         if 'submit_allow' in element:
-            usr.allowed_tags = restriction_addition(element, usr.list_allowed_tags)
+            usr.allowed_tags = restriction_addition(add_elements, usr.list_allowed_tags)
             ub.session_commit("Changed allowed tags of user {} to {}".format(usr.name, usr.list_allowed_tags()))
         elif 'submit_deny' in element:
-            usr.denied_tags = restriction_addition(element, usr.list_denied_tags)
+            usr.denied_tags = restriction_addition(add_elements, usr.list_denied_tags)
             ub.session_commit("Changed denied tags of user {} to {}".format(usr.name, usr.list_denied_tags()))
     if res_type == 3:  # CustomC per user
         if isinstance(user_id, int):
@@ -807,11 +1035,11 @@ def add_restriction(res_type, user_id):
         else:
             usr = current_user
         if 'submit_allow' in element:
-            usr.allowed_column_value = restriction_addition(element, usr.list_allowed_column_values)
+            usr.allowed_column_value = restriction_addition(add_elements, usr.list_allowed_column_values)
             ub.session_commit("Changed allowed columns of user {} to {}".format(usr.name,
                                                                                 usr.list_allowed_column_values()))
         elif 'submit_deny' in element:
-            usr.denied_column_value = restriction_addition(element, usr.list_denied_column_values)
+            usr.denied_column_value = restriction_addition(add_elements, usr.list_denied_column_values)
             ub.session_commit("Changed denied columns of user {} to {}".format(usr.name,
                                                                                usr.list_denied_column_values()))
     return ""
@@ -916,6 +1144,34 @@ def list_restriction(res_type, user_id):
     return response
 
 
+@admi.route("/ajax/restrictionelements/<int:res_type>", methods=['GET'])
+@admi.route("/ajax/restrictionelements/<int:res_type>/<int:user_id>", methods=['GET'])
+@user_login_required
+@admin_required
+def list_restriction_elements(res_type, user_id=0):
+    elements = []
+    if res_type in [0, 2]:
+        tags = calibre_db.session.query(db.Tags) \
+            .join(db.books_tags_link) \
+            .join(db.Books) \
+            .filter(calibre_db.common_filters()) \
+            .group_by(text('books_tags_link.tag')) \
+            .order_by(db.Tags.name).all()
+        elements = [{"id": str(tag.id), "text": tag.name} for tag in tags if tag.name]
+    elif res_type in [1, 3]:
+        if config.config_restricted_column:
+            try:
+                values = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
+                    .order_by(db.cc_classes[config.config_restricted_column].value.asc()).all()
+            except (KeyError, AttributeError, IndexError):
+                log.error("Custom Column No.{} does not exist in calibre database".format(
+                    config.config_restricted_column))
+                return _("Custom Column No.%(column)d does not exist in calibre database",
+                         column=config.config_restricted_column), 400
+            elements = [{"id": str(value.id), "text": value.value} for value in values if value.value]
+    return make_response(jsonify(elements))
+
+
 @admi.route("/ajax/fullsync", methods=["POST"])
 @user_login_required
 def ajax_self_fullsync():
@@ -940,7 +1196,7 @@ def do_full_kobo_sync(userid):
     count = ub.session.query(ub.KoboSyncedBooks).filter(userid == ub.KoboSyncedBooks.user_id).delete()
     message = _("{} sync entries deleted").format(count)
     ub.session_commit(message)
-    return Response(json.dumps([{"type": "success", "message": message}]), mimetype='application/json')
+    return make_response(jsonify(type="success", message=message))
 
 
 def check_valid_read_column(column):
@@ -959,12 +1215,45 @@ def check_valid_restricted_column(column):
     return True
 
 
-def restriction_addition(element, list_func):
+def get_restriction_add_elements(res_type):
+    selected_ids = request.form.getlist('add_element[]')
+    if selected_ids:
+        return resolve_restriction_elements_from_ids(res_type, selected_ids)
+
+    fallback = strip_whitespaces(request.form.get('add_element', ''))
+    return [fallback] if fallback else []
+
+
+def resolve_restriction_elements_from_ids(res_type, selected_ids):
+    if res_type in [0, 2]:
+        db_entries = calibre_db.session.query(db.Tags).filter(db.Tags.id.in_(selected_ids)).all()
+        values_by_id = {str(entry.id): entry.name for entry in db_entries if entry.name}
+        missing_ids = [element_id for element_id in selected_ids if element_id not in values_by_id]
+        if missing_ids:
+            raise Exception(_("Tag not found"))
+        return [values_by_id[element_id] for element_id in selected_ids]
+    if res_type in [1, 3]:
+        try:
+            column_entries = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
+                .filter(db.cc_classes[config.config_restricted_column].id.in_(selected_ids)).all()
+        except (KeyError, AttributeError, IndexError):
+            raise Exception(_("Custom Column No.%(column)d does not exist in calibre database",
+                              column=config.config_restricted_column))
+        values_by_id = {str(entry.id): entry.value for entry in column_entries if entry.value}
+        missing_ids = [element_id for element_id in selected_ids if element_id not in values_by_id]
+        if missing_ids:
+            raise Exception(_("Custom Column value not found"))
+        return [values_by_id[element_id] for element_id in selected_ids]
+    return []
+
+
+def restriction_addition(add_elements, list_func):
     elementlist = list_func()
     if elementlist == ['']:
         elementlist = []
-    if not element['add_element'] in elementlist:
-        elementlist += [element['add_element']]
+    for add_element in add_elements:
+        if add_element and add_element not in elementlist:
+            elementlist.append(add_element)
     return ','.join(elementlist)
 
 
@@ -982,8 +1271,14 @@ def prepare_tags(user, action, tags_name, id_list):
             raise Exception(_("Tag not found"))
         new_tags_list = [x.name for x in tags]
     else:
-        tags = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
-            .filter(db.cc_classes[config.config_restricted_column].id.in_(id_list)).all()
+        try:
+            tags = calibre_db.session.query(db.cc_classes[config.config_restricted_column]) \
+                .filter(db.cc_classes[config.config_restricted_column].id.in_(id_list)).all()
+        except (KeyError, AttributeError, IndexError):
+            log.error("Custom Column No.{} does not exist in calibre database".format(
+                config.config_restricted_column))
+            raise Exception(_("Custom Column No.%(column)d does not exist in calibre database",
+                    column=config.config_restricted_column))
         new_tags_list = [x.value for x in tags]
     saved_tags_list = user.__dict__[tags_name].split(",") if len(user.__dict__[tags_name]) else []
     if action == "remove":
@@ -1102,6 +1397,31 @@ def _config_checkbox_int(to_save, x):
 
 def _config_string(to_save, x):
     return config.set_from_dictionary(to_save, x, lambda y: strip_whitespaces(y) if y else y)
+
+
+def _validate_reverse_proxy_trusted_ips(value):
+    normalized_values = []
+    for entry in value.split(","):
+        entry = strip_whitespaces(entry)
+        if not entry:
+            continue
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            return None, _configuration_result(
+                _('Invalid reverse proxy trusted IP/CIDR entry: %(entry)s', entry=entry)
+            )
+        if "/" in entry:
+            normalized_values.append(str(network))
+        else:
+            normalized_values.append(str(network.network_address))
+    return ",".join(normalized_values), None
+
+
+def _validate_reverse_proxy_header_name(value, label):
+    if value and not is_valid_header_name(value):
+        return _configuration_result(_('Invalid %(label)s: %(value)s', label=label, value=value))
+    return None
 
 
 def _configuration_gdrive_helper(to_save):
@@ -1251,7 +1571,7 @@ def _configuration_ldap_helper(to_save):
 @admin_required
 def simulatedbchange():
     db_change, db_valid = _db_simulate_change()
-    return Response(json.dumps({"change": db_change, "valid": db_valid}), mimetype='application/json')
+    return make_response(jsonify(change=db_change, valid=db_valid))
 
 
 @admi.route("/admin/user/new", methods=["GET", "POST"])
@@ -1440,16 +1760,24 @@ def edit_user(user_id):
 @admin_required
 def reset_user_password(user_id):
     if current_user is not None and current_user.is_authenticated:
-        ret, message = reset_password(user_id)
-        if ret == 1:
-            log.debug("Password for user %s reset", message)
-            flash(_("Success! Password for user %(user)s reset", user=message), category="success")
-        elif ret == 0:
-            log.error("An unknown error occurred. Please try again later.")
+        existing_user = ub.session.query(ub.User).filter(ub.User.id == user_id).first()
+        if not existing_user or existing_user.name == "Guest" or not existing_user.email:
+            log.error("Could not send password reset mail for user id %s", user_id)
             flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
-        else:
+        elif not config.get_mail_server_configured():
             log.error("Please configure the SMTP mail settings.")
             flash(_("Oops! Please configure the SMTP mail settings."), category="error")
+        else:
+            token = create_password_reset_token(existing_user.id)
+            if not token:
+                log.error("Could not generate password reset token for user %s", existing_user.name)
+                flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
+            else:
+                reset_link = url_for('web.reset_password_token', token=token, _external=True)
+                send_password_reset_mail(existing_user.email, existing_user.name, reset_link, existing_user.locale)
+                log.debug("Password reset link sent for user %s", existing_user.name)
+                flash(_("Success! Password reset instructions sent to %(user)s", user=existing_user.name),
+                      category="success")
     return redirect(url_for('admin.admin'))
 
 
@@ -1716,15 +2044,20 @@ def _db_configuration_update_helper():
             db_change = True
     except Exception as ex:
         return _db_configuration_result('{}'.format(ex), gdrive_error)
-
-    if db_change or not db_valid or not config.db_configured \
-      or config.config_calibre_dir != to_save["config_calibre_dir"]:
+    config.config_calibre_split = to_save.get('config_calibre_split', 0) == "on"
+    if config.config_calibre_split:
+        split_dir = to_save.get("config_calibre_split_dir")
+        if not os.path.exists(split_dir):
+            return _db_configuration_result(_("Books path not valid"), gdrive_error)
+        else:
+            _config_string(to_save, "config_calibre_split_dir")
+    if (db_change or not db_valid or not config.db_configured
+           or config.config_calibre_dir != to_save["config_calibre_dir"]):
         if not os.path.exists(metadata_db) or not to_save['config_calibre_dir']:
             return _db_configuration_result(_('DB Location is not Valid, Please Enter Correct Path'), gdrive_error)
         else:
             calibre_db.setup_db(to_save['config_calibre_dir'], ub.app_DB_path)
-        config.store_calibre_uuid(calibre_db, db.Library_Id)
-        # if db changed -> delete shelfs, delete download books, delete read books, kobo sync...
+        # If DB changed -> delete shelves, delete downloaded books, delete read books, Kobo sync...
         if db_change:
             log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
             ub.session.query(ub.Downloads).delete()
@@ -1737,13 +2070,20 @@ def _db_configuration_update_helper():
             ub.session.query(ub.KoboSyncedBooks).delete()
             helper.delete_thumbnail_cache()
             ub.session_commit()
+            # deleted visibilities based on custom column and tags
+            config.config_restricted_column = 0
+            config.config_denied_tags = ""
+            config.config_allowed_tags = ""
+            config.config_columns_to_ignore = ""
+            config.config_denied_column_value = ""
+            config.config_allowed_column_value = ""
+            config.config_read_column = 0
         _config_string(to_save, "config_calibre_dir")
-        calibre_db.update_config(config)
+        calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
+        config.store_calibre_uuid(calibre_db, db.Library_Id)
         if not os.access(os.path.join(config.config_calibre_dir, "metadata.db"), os.W_OK):
             flash(_("DB is not Writeable"), category="warning")
-    _config_string(to_save, "config_calibre_split_dir")
-    config.config_calibre_split = to_save.get('config_calibre_split', 0) == "on"
-    calibre_db.update_config(config)
+    calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
     config.save()
     return _db_configuration_result(None, gdrive_error)
 
@@ -1765,13 +2105,26 @@ def _configuration_update_helper():
         _config_checkbox_int(to_save, "config_uploading")
         _config_checkbox_int(to_save, "config_unicode_filename")
         _config_checkbox_int(to_save, "config_embed_metadata")
-        # Reboot on config_anonbrowse with enabled ldap, as decoraters are changed in this case
+        # Reboot on config_anonbrowse with enabled ldap, as decorators are changed in this case
         reboot_required |= (_config_checkbox_int(to_save, "config_anonbrowse")
                             and config.config_login_type == constants.LOGIN_LDAP)
         _config_checkbox_int(to_save, "config_public_reg")
         _config_checkbox_int(to_save, "config_register_email")
         reboot_required |= _config_checkbox_int(to_save, "config_kobo_sync")
         _config_int(to_save, "config_external_port")
+        try:
+            kobo_sync_limit = int(to_save.get("config_kobo_sync_limit", constants.DEFAULT_KOBO_SYNC_LIMIT))
+        except (TypeError, ValueError):
+            return _configuration_result(
+                _('Kobo sync batch size has to be between 1 and %(max)d',
+                  max=constants.MAX_KOBO_SYNC_LIMIT)
+            )
+        if not 1 <= kobo_sync_limit <= constants.MAX_KOBO_SYNC_LIMIT:
+            return _configuration_result(
+                _('Kobo sync batch size has to be between 1 and %(max)d',
+                  max=constants.MAX_KOBO_SYNC_LIMIT)
+            )
+        _config_int(to_save, "config_kobo_sync_limit")
         _config_checkbox_int(to_save, "config_kobo_proxy")
 
         if "config_upload_formats" in to_save:
@@ -1780,8 +2133,14 @@ def _configuration_update_helper():
             _config_string(to_save, "config_upload_formats")
 
         _config_string(to_save, "config_calibre")
-        _config_string(to_save, "config_binariesdir")
         _config_string(to_save, "config_kepubifypath")
+        if "config_kepubifypath" in to_save and config.config_kepubifypath:
+            kepubify_binary = resolve_binary_path(config.config_kepubifypath, SUPPORTED_KEPUBIFY_BINARIES)
+            if not kepubify_binary:
+                return _configuration_result(_('Kepubify binary not found'))
+            config.config_kepubifypath = os.path.dirname(kepubify_binary)
+
+        _config_string(to_save, "config_binariesdir")
         if "config_binariesdir" in to_save:
             calibre_status = helper.check_calibre(config.config_binariesdir)
             if calibre_status:
@@ -1810,11 +2169,53 @@ def _configuration_update_helper():
             services.goodreads_support.connect(config.config_goodreads_api_key,
                                                config.config_use_goodreads)
 
+        # Google Books API configuration
+        reboot_required |=_config_string(to_save, "config_googlebooks_api_key")
+        
         _config_int(to_save, "config_updatechannel")
 
         # Reverse proxy login configuration
         _config_checkbox(to_save, "config_allow_reverse_proxy_header_login")
+        _config_checkbox(to_save, "config_reverse_proxy_use_shared_secret")
         _config_string(to_save, "config_reverse_proxy_login_header_name")
+        _config_string(to_save, "config_reverse_proxy_login_secret_header_name")
+        trusted_proxy_ips, error = _validate_reverse_proxy_trusted_ips(
+            to_save.get("config_reverse_proxy_trusted_ips", "")
+        )
+        if error:
+            return error
+        error = _validate_reverse_proxy_header_name(
+            config.config_reverse_proxy_login_header_name,
+            _('reverse proxy login header name')
+        )
+        if error:
+            return error
+        if to_save.get("config_reverse_proxy_login_header_secret_e", ""):
+            _config_string(to_save, "config_reverse_proxy_login_header_secret_e")
+
+        if config.config_reverse_proxy_use_shared_secret:
+            error = _validate_reverse_proxy_header_name(
+                config.config_reverse_proxy_login_secret_header_name,
+                _('reverse proxy shared secret header name')
+            )
+            if error:
+                return error
+
+            configured_secret = bool(config.config_reverse_proxy_login_header_secret_e)
+            configured_secret_header = bool(config.config_reverse_proxy_login_secret_header_name)
+            if configured_secret ^ configured_secret_header:
+                return _configuration_result(
+                    _('Please configure both reverse proxy shared secret header name and secret')
+                )
+            if not configured_secret:
+                return _configuration_result(
+                    _('Please configure reverse proxy shared secret header name and secret or disable the feature')
+                )
+
+        to_save["config_reverse_proxy_trusted_ips"] = trusted_proxy_ips
+        if config.config_allow_reverse_proxy_header_login and not trusted_proxy_ips:
+            return _configuration_result(_('Please configure at least one trusted reverse proxy IP or CIDR'))
+        _config_string(to_save, "config_reverse_proxy_trusted_ips")
 
         # OAuth configuration
         if config.config_login_type == constants.LOGIN_OAUTH:
@@ -1845,7 +2246,11 @@ def _configuration_update_helper():
 
         # Rarfile Content configuration
         _config_string(to_save, "config_rarfile_location")
-        if "config_rarfile_location" in to_save:
+        if "config_rarfile_location" in to_save and config.config_rarfile_location:
+            unrar_binary = resolve_binary_path(config.config_rarfile_location, SUPPORTED_UNRAR_BINARIES)
+            if not unrar_binary:
+                return _configuration_result(_('Please specify a valid UnRar directory'))
+            config.config_rarfile_location = os.path.dirname(unrar_binary)
             unrar_status = helper.check_unrar(config.config_rarfile_location)
             if unrar_status:
                 return _configuration_result(unrar_status)
@@ -1871,7 +2276,7 @@ def _configuration_result(error_flash=None, reboot=False):
         resp['result'] = [{'type': "success", 'message': _("Calibre-Web configuration updated")}]
     resp['reboot'] = reboot
     resp['config_upload'] = config.config_upload_formats
-    return Response(json.dumps(resp), mimetype='application/json')
+    return make_response(jsonify(resp))
 
 
 def _db_configuration_result(error_flash=None, gdrive_error=None):
@@ -1957,7 +2362,7 @@ def _delete_user(content):
     if ub.session.query(ub.User).filter(ub.User.role.op('&')(constants.ROLE_ADMIN) == constants.ROLE_ADMIN,
                                         ub.User.id != content.id).count():
         if content.name != "Guest":
-            # Delete all books in shelfs belonging to user, all shelfs of user, downloadstat of user, read status
+            # Delete all books on shelves belonging to the user, all user's shelves, download stats, read status,
             # and user itself
             ub.session.query(ub.ReadBook).filter(content.id == ub.ReadBook.user_id).delete()
             ub.session.query(ub.Downloads).filter(content.id == ub.Downloads.user_id).delete()
@@ -2017,7 +2422,7 @@ def _handle_edit_user(to_save, content, languages, translations, kobo_support):
         old_state = content.kobo_only_shelves_sync
         content.kobo_only_shelves_sync = int(to_save.get("kobo_only_shelves_sync") == "on") or 0
         # 1 -> 0: nothing has to be done
-        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelfs
+        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelves
         # which don't have to be synced have to be removed (added to Shelf archive)
         if old_state == 0 and content.kobo_only_shelves_sync == 1:
             kobo_sync_status.update_on_sync_shelfs(content.id)
@@ -2076,7 +2481,7 @@ def _handle_edit_user(to_save, content, languages, translations, kobo_support):
 
 
 def extract_user_data_from_field(user, field):
-    match = re.search(field + r"=([@\.\d\s\w-]+)", user, re.IGNORECASE | re.UNICODE)
+    match = re.search(field + r"=(.*?)($|(?<!\\),)", user, re.IGNORECASE | re.UNICODE)    
     if match:
         return match.group(1)
     else:
@@ -2084,7 +2489,7 @@ def extract_user_data_from_field(user, field):
 
 
 def extract_dynamic_field_from_filter(user, filtr):
-    match = re.search("([a-zA-Z0-9-]+)=%s", filtr, re.IGNORECASE | re.UNICODE)
+    match = re.search(r"([a-zA-Z0-9-]+)=%s", filtr, re.IGNORECASE | re.UNICODE)
     if match:
         return match.group(1)
     else:

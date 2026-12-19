@@ -1,0 +1,200 @@
+{% macro restrict_modal() %}
+<div class="modal fade" id="restrictModal" tabindex="-1" role="dialog" aria-labelledby="restrictModalLabel">
+  <div class="modal-dialog modal-lg" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h4 class="modal-title hidden" id="h1">{{_('Select Allowed/Denied Tags')}}</h4>
+        <h4 class="modal-title hidden" id="h2">{{_('Select Allowed/Denied Custom Column Values')}}</h4>
+        <h4 class="modal-title hidden" id="h3">{{_('Select Allowed/Denied Tags of User')}}</h4>
+        <h4 class="modal-title hidden" id="h4">{{_('Select Allowed/Denied Custom Column Values of User')}}</h4>
+      </div>
+      <div class="modal-body">
+          <table class="table table-no-bordered" id="restrict-elements-table" data-id-field="id" data-show-header="false" data-editable-mode="inline">
+            <thead>
+              <tr>
+                  <th data-field="Element" id="Element" data-escape="true"></th>
+                  <th data-field="type" id="type" data-visible="true"></th>
+                  <th data-field="id" id="id" data-visible="false"></th>
+                  <th data-align="right" data-formatter="RestrictionActions"></th>
+              </tr>
+            </thead>
+          </table>
+          <form id="add_restriction" action="" method="POST">
+          <div class="mb-3 required">
+            <label for="add_element" class="form-label">{{_('Add View Restriction')}}</label>
+            <select class="form-select" name="add_element[]" id="add_element" multiple></select>
+          </div>
+          <div class="restrict-actions row row-cols-1 row-cols-md-2 gx-1 gy-2 mt-2">
+            <div class="col">
+              <input type="button" class="btn btn-primary w-100" value="{{_('Allow')}}" name="submit_allow" id="submit_allow">
+            </div>
+            <div class="col">
+              <input type="button" class="btn btn-outline-secondary w-100" value="{{_('Deny')}}" name="submit_deny" id="submit_restrict">
+            </div>
+          </div>
+          </form>
+      </div>
+      <div class="modal-footer">
+        <div class="d-flex justify-content-end w-100">
+          <div class="col-12 col-md-4 p-0">
+            <button type="button" id="restrict_close" class="btn btn-outline-secondary w-100" data-bs-dismiss="modal">{{_('Close')}}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endmacro %}
+{% macro delete_book(allow) %}
+{% if allow %}
+<div class="modal fade" id="deleteModal" role="dialog" aria-labelledby="metaDeleteLabel">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header bg-danger text-center">
+          <h4 class="modal-title">{{_('Delete Book')}}</h4>
+      </div>
+        <div class="modal-body text-center">
+          <p>
+          <span class="hidden" id="book_format">{{_('This book format will be permanently erased from database')}}</span>
+          <span class="hidden" id="book_complete">{{_('This book will be permanently erased from database and hard disk')}}</span>
+		  </p>
+          {% if config.config_kobo_sync %}
+          <p>
+            <span>{{_('Important Kobo Note: deleted books will remain on any paired Kobo device.')}}</span>
+            <span>{{_('Books must first be archived and the device synced before a book can safely be deleted.')}}</span>
+          </p>
+          {% endif %}
+        </div>
+
+      <div class="modal-footer">
+        <input type="button" class="btn btn-danger" value="{{_('Delete')}}" name="delete_confirm" id="delete_confirm" data-bs-dismiss="modal">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">{{_('Cancel')}}</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endmacro %}
+{% macro filechooser_modal() %}
+<div class="modal fade" id="fileModal" role="dialog" aria-labelledby="metafileLabel">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header bg-info text-center">
+          <span>{{_('Choose File Location')}}</span>
+      </div>
+        <div class="modal-body">
+          <button type="button" id="file_show_hidden" class="btn btn-outline-secondary mb-2 w-50" aria-pressed="false" aria-controls="file_table" data-show-label="{{_('Show Hidden Files')}}" data-hide-label="{{_('Hide Hidden Files')}}">{{_('Show Hidden Files')}}</button>
+          <div id="file_table_wrapper">
+            <table id="file_table" class="table table-striped">
+              <thead>
+                <tr>
+                    <th>{{_('type')}}</th>
+                    <th>{{_('name')}}</th>
+                    <th>{{_('size')}}</th>
+                </tr>
+              </thead>
+              <tbody id="tbody">
+                <tr class="tr-clickable hidden" id="parent" data-type="dir" data-path="..">
+                  <td><i class="bi bi-folder2" aria-hidden="true"></i></td>
+                  <td title="{{_('Parent Directory')}}"><span class="parentdir">..</span></td>
+                  <td></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      <div class="modal-footer">
+          <div class="w-100 text-start mb-2" id="element_selected"></div>
+          <div class="modal-actions row row-cols-2 gx-1 gy-2 w-100">
+            <div class="col">
+              <input type="button" class="btn btn-primary w-100" data-path="" data-link=""  data-folderonly="" data-filefilter="" data-newfile="" value="{{_('Select')}}" name="file_confirm" id="file_confirm" data-bs-dismiss="modal">
+            </div>
+            <div class="col">
+              <button type="button" id="file_abort" class="btn btn-outline-secondary w-100" data-bs-dismiss="modal">{{_('Cancel')}}</button>
+            </div>
+          </div>
+        </div>
+    </div>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro delete_confirm_modal() %}
+<div id="GeneralDeleteModal" class="modal fade" role="Dialog">
+  <div class="modal-dialog modal-sm">
+    <div class="modal-content">
+      <div class="modal-header bg-danger text-center">
+      <span id="header-GeneralDeleteModal"></span>
+      </div>
+      <div class="modal-body text-center">
+        <span id="text-GeneralDeleteModal"></span>
+          <p></p>
+        <div class="modal-actions row row-cols-2 gx-1 gy-2 mt-2">
+          <div class="col">
+            <button id="btnConfirmYes-GeneralDeleteModal" type="button" class="btn btn-danger w-100">{{_('Delete')}}</button>
+          </div>
+          <div class="col">
+            <button id="btnConfirmNo-GeneralDeleteModal" type="button" class="btn btn-outline-secondary w-100">{{_('Cancel')}}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro change_confirm_modal() %}
+<div id="GeneralChangeModal" class="modal fade" role="Dialog">
+  <div class="modal-dialog modal-sm">
+    <div class="modal-content">
+      <div class="modal-header bg-info text-center">
+      <span id="header-GeneralChangeModal"></span>
+      </div>
+      <div class="modal-body text-center">
+        <span id="text-GeneralChangeModal"></span>
+          <p></p>
+        <div class="modal-actions row row-cols-2 gx-1 gy-2 mt-2">
+          <div class="col">
+            <button id="btnConfirmYes-GeneralChangeModal" type="button" class="btn btn-primary w-100">{{_('Ok')}}</button>
+          </div>
+          <div class="col">
+            <button id="btnConfirmNo-GeneralChangeModal" type="button" class="btn btn-outline-secondary w-100">{{_('Cancel')}}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endmacro %}
+
+{% macro media_download_modal() %}
+<div class="modal fade" id="mediaDownloadModal" tabindex="-1" role="dialog"
+  aria-labelledby="mediaDownloadModalLabel">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h4 class="modal-title" id="mediaDownloadModalLabel">{{_('Download learning
+          video(s) to your Internet-in-a-Box')}}</h4>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{_('Close')}}"></button>
+      </div>
+      <div class="modal-body">
+        <form id="mediaDownloadForm" action="{{ url_for('edit-book.media') }}"
+          method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="mb-3">
+            <label for="mediaURL" class="form-label">{{_('URL')}}</label>
+            <input type="text" class="form-control" id="mediaURL" name="mediaURL"
+              placeholder="{{_('Enter URL')}}">
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">{{_('Cancel')}}</button>
+        <button type="button" id="btn-download-media-submit" class="btn btn-primary"
+          data-bs-dismiss="modal">{{_('Start')}}</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endmacro %}

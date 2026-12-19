@@ -1,13 +1,21 @@
 #!/bin/bash
 
+SCRIPT_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+
 XKLB_INTERNAL_CMD="$1"    # e.g. "tubeadd" or "dl" or "search"
 URL_OR_SEARCH_TERM="$2"
 
-LOG_FILE="/var/log/xklb.log"
-XKLB_DB_FILE="/library/calibre-web/xklb-metadata.db"
-TMP_DOWNLOADS_DIR="/library/downloads/calibre-web"
-# outtmpl explanation:
-# https://github.com/yt-dlp/yt-dlp#output-template
+LOG_FILE="${XKLB_LOG_FILE:-/var/log/xklb.log}"
+XKLB_DB_FILE="${XKLB_DB_FILE:-/library/calibre-web/xklb-metadata.db}"
+TMP_DOWNLOADS_DIR="${TMP_DOWNLOADS_DIR:-/library/downloads/calibre-web}"
+
+# OUTTMPL refers to yt-dlp's "OUTPUT TEMPLATE". This is a filepath with regex
+# that can interpret attributes about the video. It enables things like a file
+# structure sorted by YouTube channel, or embedding metadata in the filename of
+# the video. It is also mentioned in the "yt-dlp --help" menu. For more info,
+# see: https://github.com/yt-dlp/yt-dlp#output-template
+#
+# Additional uses of the OUTPUT TEMPLATE:
 # https://github.com/chapmanjacobd/library/blob/e682ac20f5dcc4fa94238b57931f4705b9515059/xklb/createdb/tube_backend.py#L385-L388
 # https://github.com/chapmanjacobd/library/blob/e682ac20f5dcc4fa94238b57931f4705b9515059/xklb/createdb/tube_backend.py#L508-L523
 # /library/downloads/calibre-web/                                                                         (TMP_DOWNLOADS_DIR)
@@ -16,12 +24,28 @@ TMP_DOWNLOADS_DIR="/library/downloads/calibre-web"
 #         ├── How does an air conditioner actually work？ - Anna Rothschild_224.59k_[6sSDXurPX-s].mp4     ([video file] title + view_count + video_id + extension)
 #         └── How does an air conditioner actually work？ - Anna Rothschild_224.59k_[6sSDXurPX-s].webp    ([thumbnail] title + view_count + video_id + extension)
 OUTTMPL="${TMP_DOWNLOADS_DIR}/%(extractor_key,extractor)s/%(uploader,uploader_id)s/%(title).170B_%(view_count)3.2D_[%(id).64B].%(ext)s"
-VERBOSITY="-vv"
 
 # Or download largest possible HD-style / UltraHD videos, to try to force
 # out-of-memory "502 Bad Gateway" for testing of issues like #37 and #79
-# FORMAT_OPTIONS="--format-sort size"
-FORMAT_OPTIONS="--format best --format-sort 'tbr~1000'"
+# FORMAT_OPTIONS="--format-sort=size"
+FORMAT_OPTIONS="--format=best --format-sort='tbr~1000'"
+
+# xklb (library) passes all these options straight to yt-dlp. Recent versions
+# of Python 3.12+ require option values to be specified using "=" instead of
+# " " to avoid parsing errors:  https://github.com/iiab/calibre-web/issues/267
+# UPDATE: Notice the lack of a space between the '-o' flag and '${OUTTMPL}'.
+# See https://github.com/iiab/calibre-web/issues/321 for the problem that this
+# (hopefully) solves.
+YT_DLP_EXTRA_OPTIONS="${YT_DLP_EXTRA_OPTIONS:-}"
+YT_DLP_OPTIONS="--write-thumbnail --live --live-from-start -o'${OUTTMPL}' ${FORMAT_OPTIONS} ${YT_DLP_EXTRA_OPTIONS}"
+XKLB_EXTRACTOR_CONFIG="${XKLB_EXTRACTOR_CONFIG:-}"
+TUBEADD_OPTIONS=""
+if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
+    TUBEADD_OPTIONS="--extractor-config '${XKLB_EXTRACTOR_CONFIG}'"
+fi
+
+
+VERBOSITY="-vv"
 
 PATTERNS=(
     "downloading*"
@@ -62,6 +86,10 @@ fi
 #     exit 1
 # fi
 
+# Update yt-dlp if necessary; nightly is considered more stable by the devs because sites change often
+# https://old.reddit.com/r/youtubedl/comments/1lncsh8/what_are_the_drawbacks_of_nightly_version_why_not/
+$SCRIPT_DIR/yt-dlp-updater
+
 if ! command -v "lb"; then
     log "Error" "xklb could not be found. Please install xklb and try again."
     exit 1
@@ -79,11 +107,11 @@ log "Info" "Using yt-dlp $(yt-dlp --version)"
 # fetching metadata. This will prevent hanging for playlist URLs or short URLs.
 # "...to be able to list videos that are not downloaded yet"
 if [[ $XKLB_INTERNAL_CMD == "tubeadd" ]]; then
-    xklb_full_cmd="lb tubeadd '${XKLB_DB_FILE}' '${URL_OR_SEARCH_TERM}' --force ${VERBOSITY}"
+    xklb_full_cmd="lb database add video '${XKLB_DB_FILE}' '${URL_OR_SEARCH_TERM}' --force ${TUBEADD_OPTIONS} ${VERBOSITY}"
 elif [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
-    xklb_full_cmd="lb dl '${XKLB_DB_FILE}' --video --search '${URL_OR_SEARCH_TERM}' ${FORMAT_OPTIONS} --write-thumbnail --subs --live --live-from-start -o '${OUTTMPL}' ${VERBOSITY}"
+    xklb_full_cmd="lb download --db '${XKLB_DB_FILE}' --video --include '${URL_OR_SEARCH_TERM}' --subs ${YT_DLP_OPTIONS} ${VERBOSITY}"
 elif [[ $XKLB_INTERNAL_CMD == "search" ]]; then
-    xklb_full_cmd="lb search '${XKLB_DB_FILE}' '${URL_OR_SEARCH_TERM}'"
+    xklb_full_cmd="lb database search '${XKLB_DB_FILE}' media '${URL_OR_SEARCH_TERM}'"
 else
     log "Error" "Invalid xklb command. Please use 'tubeadd', 'dl' or 'search'."
     exit 1

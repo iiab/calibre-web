@@ -22,8 +22,9 @@ import inspect
 import json
 import os
 import sys
+from urllib.parse import urlsplit
 
-from flask import Blueprint, Response, request, url_for
+from flask import Blueprint, request, url_for, make_response, jsonify
 from .cw_login import current_user
 from flask_babel import get_locale
 from sqlalchemy.exc import InvalidRequestError, OperationalError
@@ -33,11 +34,41 @@ from cps.services.Metadata import Metadata
 from . import constants, logger, ub, web_server
 from .usermanagement import user_login_required
 
-# current_milli_time = lambda: int(round(time() * 1000))
 
 meta = Blueprint("metadata", __name__)
 
 log = logger.create()
+
+
+def _safe_metadata_url(value):
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value:
+        return ""
+    parsed = urlsplit(value)
+    if parsed.scheme in ("http", "https"):
+        return value
+    if not parsed.scheme and value.startswith("/"):
+        return value
+    return ""
+
+
+def _sanitize_metadata_record(record):
+    record["url"] = _safe_metadata_url(record.get("url"))
+    record["cover"] = _safe_metadata_url(record.get("cover"))
+    source = record.get("source")
+    if isinstance(source, dict):
+        source["link"] = _safe_metadata_url(source.get("link"))
+    return record
+
+
+def _serialize_metadata_records(records):
+    return [
+        _sanitize_metadata_record(asdict(record))
+        for record in (records or [])
+        if record
+    ]
 
 try:
     from dataclasses import asdict
@@ -90,7 +121,7 @@ def metadata_provider():
         provider.append(
             {"name": c.__name__, "active": ac, "initial": ac, "id": c.__id__}
         )
-    return Response(json.dumps(provider), mimetype="application/json")
+    return make_response(jsonify(provider))
 
 
 @meta.route("/metadata/provider", methods=["POST"])
@@ -115,9 +146,7 @@ def metadata_change_active_provider(prov_name):
         provider = next((c for c in cl if c.__id__ == prov_name), None)
         if provider is not None:
             data = provider.search(new_state.get("query", ""))
-        return Response(
-            json.dumps([asdict(x) for x in data]), mimetype="application/json"
-        )
+        return make_response(jsonify(_serialize_metadata_records(data)))
     return ""
 
 
@@ -128,16 +157,30 @@ def metadata_search():
     data = list()
     active = current_user.view_settings.get("metadata", {})
     locale = get_locale()
+    asked = failed = 0
     if query:
         static_cover = url_for("static", filename="generic_cover.jpg")
-        # start = current_milli_time()
+        # ret = cl[0].search(query, static_cover, locale)
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             meta = {
                 executor.submit(c.search, query, static_cover, locale): c
                 for c in cl
                 if active.get(c.__id__, True)
             }
+            asked = len(meta)
             for future in concurrent.futures.as_completed(meta):
-                data.extend([asdict(x) for x in future.result() if x])
-    # log.info({'Time elapsed {}'.format(current_milli_time()-start)})
-    return Response(json.dumps(data), mimetype="application/json")
+                try:
+                    records = future.result()
+                except Exception as e:
+                    # One provider raising used to fail the whole request.
+                    log.warning("Metadata provider %s failed: %s", meta[future].__id__, e)
+                    records = None
+                if records is None:     # failed, as opposed to found nothing
+                    failed += 1
+                    continue
+                data.extend(_serialize_metadata_records(records))
+    # Nothing to say about the keyword if every source failed, so 502 makes the
+    # client show "Search error!" rather than "No Result(s) found!".
+    if asked and failed == asked:
+        return make_response(jsonify(data), 502)
+    return make_response(jsonify(data))

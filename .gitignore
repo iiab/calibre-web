@@ -9,6 +9,7 @@ __pycache__/
 .python-version
 env/
 venv/
+.venv/
 eggs/
 dist/
 executable/
@@ -35,3 +36,4 @@ gdrive_credentials
 client_secrets.json
 gmail.json
 /.key
+environments/

@@ -21,42 +21,43 @@
 import os
 import json
 import mimetypes
+from datetime import datetime
 import chardet  # dependency of requests
-import copy
+from importlib.metadata import metadata
+from types import SimpleNamespace
 
-from flask import Blueprint, jsonify
-from flask import request, redirect, send_from_directory, make_response, flash, abort, url_for, Response
+from flask import Blueprint, jsonify, request, redirect, send_from_directory, make_response, flash, abort, url_for
 from flask import session as flask_session
 from flask_babel import gettext as _
 from flask_babel import get_locale
 from .cw_login import login_user, logout_user, current_user
-from flask_limiter import RateLimitExceeded
 from flask_limiter.util import get_remote_address
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
 from sqlalchemy.sql.expression import text, func, false, not_, and_, or_
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.functions import coalesce
-
+from urllib.parse import quote
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash, check_password_hash
 
-from . import constants, logger, isoLanguages, services
+from . import constants, logger, isoLanguages, services, limiter
 from . import db, ub, config, app
 from . import calibre_db, kobo_sync_status
 from .search import render_search_results, render_adv_search_results
 from .gdriveutils import getFileFromEbooksFolder, do_gdrive_download
 from .helper import check_valid_domain, check_email, check_username, \
     get_book_cover, get_series_cover_thumbnail, get_download_link, send_mail, generate_random_password, \
-    send_registration_mail, check_send_to_ereader, check_read_formats, tags_filters, reset_password, valid_email, \
-    edit_book_read_status, valid_password
+    send_registration_mail, send_password_reset_mail, create_password_reset_token, check_send_to_ereader, \
+    check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password, \
+    get_browseable_custom_column, format_custom_column_value, custom_column_page
+from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .pagination import Pagination
 from .redirect import get_redirect_location
-from .babel import get_available_locale
+from .cw_babel import get_available_locale
 from .usermanagement import login_required_if_no_ano
 from .kobo_sync_status import remove_synced_book
 from .render_template import render_title_template
 from .kobo_sync_status import change_archived_books
-from . import limiter
 from .services.worker import WorkerThread
 from .tasks_status import render_task_status
 from .usermanagement import user_login_required
@@ -86,6 +87,10 @@ except ImportError:
     sort = sorted  # Just use regular sort then, may cause issues with badly named pages in cbz/cbr files
 
 
+sql_version = metadata("sqlalchemy")["Version"]
+sqlalchemy_version2 = ([int(x) if x.isnumeric() else 0 for x in sql_version.split('.')[:3]] >= [2, 0, 0])
+
+
 @app.after_request
 def add_security_headers(resp):
     default_src = ([host.strip() for host in config.config_trustedhosts.split(',') if host] +
@@ -109,7 +114,7 @@ def add_security_headers(resp):
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     resp.headers['X-Frame-Options'] = 'SAMEORIGIN'
     resp.headers['X-XSS-Protection'] = '1; mode=block'
-    resp.headers['Strict-Transport-Security'] = 'max-age=31536000';
+    resp.headers['Strict-Transport-Security'] = 'max-age=31536000'
     return resp
 
 
@@ -204,6 +209,47 @@ def update_view():
     return "1", 200
 
 
+
+# The frontend can now use this data to render the new comment without a reload.
+@web.route("/ajax/comment/<int:book_id>", methods=['POST'])
+@user_login_required
+def post_comment(book_id):
+    comment_text = request.form.get("comment")
+    if not comment_text:
+        return jsonify({"error": "Missing comment text"}), 400
+
+    new_comment = ub.ContentComments(user_id=int(current_user.id), book_id=book_id, comment=comment_text)
+    ub.session.add(new_comment)
+    ub.session_commit("Comment by user {} for book {} created".format(current_user.id, book_id))
+    return jsonify({
+        "user": current_user.name,
+        "comment": new_comment.comment,
+        "created_at": new_comment.created_at.isoformat()
+    })
+
+
+@web.route("/ajax/rate/<int:book_id>", methods=['POST'])
+@user_login_required
+def post_rate(book_id):
+    rating_val = request.form.get("rating", type=int)
+    if rating_val not in [1, -1, 0]:
+        return _("Invalid rating value"), 400
+
+    existing = ub.session.query(ub.ContentRatings).filter(ub.ContentRatings.user_id == int(current_user.id),
+                                                        ub.ContentRatings.book_id == book_id).first()
+    if existing:
+        if rating_val == 0:
+            ub.session.delete(existing)
+        else:
+            existing.rating = rating_val
+    elif rating_val != 0:
+        new_rating = ub.ContentRatings(user_id=int(current_user.id), book_id=book_id, rating=rating_val)
+        ub.session.add(new_rating)
+
+    ub.session_commit("Rating by user {} for book {} updated".format(current_user.id, book_id))
+    return ""
+
+
 '''
 @web.route("/ajax/getcomic/<int:book_id>/<book_format>/<int:page>")
 @user_login_required
@@ -217,7 +263,8 @@ def get_comic_book(book_id, book_format, page):
                 cbr_file = os.path.join(config.config_calibre_dir, book.path, bookformat.name) + "." + book_format
                 if book_format in ("cbr", "rar"):
                     if feature_support['rar'] == True:
-                        rarfile.UNRAR_TOOL = config.config_rarfile_location
+                        rarfile.UNRAR_TOOL = resolve_binary_path(config.config_rarfile_location,
+                                                                 SUPPORTED_UNRAR_BINARIES)
                         try:
                             rf = rarfile.RarFile(cbr_file)
                             names = sort(rf.namelist())
@@ -300,7 +347,6 @@ def get_matching_tags():
     tag_dict = {'tags': []}
     q = calibre_db.session.query(db.Books).filter(calibre_db.common_filters(True))
     calibre_db.create_functions()
-    # calibre_db.session.connection().connection.connection.create_function("lower", 1, db.lcase)
     author_input = request.args.get('authors') or ''
     title_input = request.args.get('title') or ''
     include_tag_inputs = request.args.getlist('include_tag') or ''
@@ -324,10 +370,40 @@ def get_matching_tags():
 def generate_char_list(entries): # data_colum, db_link):
     char_list = list()
     for entry in entries:
-        upper_char = entry[0].name[0].upper()
-        if upper_char not in char_list:
-            char_list.append(upper_char)
+        if entry[0].name:
+            upper_char = entry[0].name[0].upper()
+            if upper_char not in char_list:
+                char_list.append(upper_char)
     return char_list
+
+
+def get_custom_column_entries(column, order):
+    cc_class = db.cc_classes[column.id]
+    if getattr(column, 'normalized', False):
+        entries = (calibre_db.session.query(cc_class, func.count(db.Books.id).label('count'))
+                   .join(cc_class.books)
+                   .filter(calibre_db.common_filters())
+                   .group_by(cc_class.id)
+                   .order_by(order)
+                   .all())
+        formatted_entries = [[db.Category(format_custom_column_value(column, entry[0].value), entry[0].id), entry[1]]
+                             for entry in entries]
+    else:
+        entries = (calibre_db.session.query(cc_class.value, func.count(db.Books.id).label('count'))
+                   .join(cc_class.books)
+                   .filter(calibre_db.common_filters())
+                   .group_by(cc_class.value)
+                   .order_by(order)
+                   .all())
+        formatted_entries = [[db.Category(format_custom_column_value(column, entry[0]), str(entry[0])), entry[1]]
+                             for entry in entries]
+    no_value_count = (calibre_db.session.query(db.Books)
+                      .filter(~getattr(db.Books, custom_column_page(column.id)).any())
+                      .filter(calibre_db.common_filters())
+                      .count())
+    if no_value_count:
+        formatted_entries.append([db.Category(_("None"), "none"), no_value_count])
+    return formatted_entries
 
 
 def query_char_list(data_colum, db_link):
@@ -440,7 +516,22 @@ def render_rated_books(page, book_id, order):
 
 def render_discover_books(book_id):
     if current_user.check_visibility(constants.SIDEBAR_RANDOM):
-        entries, __, ___ = calibre_db.fill_indexpage(1, 0, db.Books, True, [func.randomblob(2)],
+        if not config.config_read_column:
+            db_filter = coalesce(ub.ReadBook.read_status, 0) != ub.ReadBook.STATUS_FINISHED
+        else:
+            try:
+                db_filter = coalesce(db.cc_classes[config.config_read_column].value, False) != True
+            except (KeyError, AttributeError, IndexError):
+                log.error("Custom Column No.{} does not exist in calibre database".format(config.config_read_column))
+                flash(_(
+                        "Custom Column No.%(column)d does not exist in calibre database",
+                        column=config.config_read_column
+                    ),
+                    category="error"
+                )
+                db_filter = True
+
+        entries, __, ___ = calibre_db.fill_indexpage(1, 0, db.Books, db_filter, [func.randomblob(2)],
                                                             join_archive_read=True,
                                                             config_read_column=config.config_read_column)
         pagination = Pagination(1, config.config_books_per_page, config.config_books_per_page)
@@ -453,7 +544,7 @@ def render_discover_books(book_id):
 def render_hot_books(page, order):
     if current_user.check_visibility(constants.SIDEBAR_HOT):
         if order[1] not in ['hotasc', 'hotdesc']:
-            # Unary expression comparison only working (for this expression) in sqlalchemy 1.4+
+            # Unary expression comparison only working (for this expression) in SQLAlchemy 1.4+
             # if not (order[0][0].compare(func.count(ub.Downloads.book_id).desc()) or
             #        order[0][0].compare(func.count(ub.Downloads.book_id).asc())):
             order = [func.count(ub.Downloads.book_id).desc()], 'hotdesc'
@@ -532,7 +623,7 @@ def render_author_books(page, author_id, order):
         flash(_("Oops! Selected book is unavailable. File does not exist or is not accessible"),
               category="error")
         return redirect(url_for("web.index"))
-    if constants.sqlalchemy_version2:
+    if sqlalchemy_version2:
         author = calibre_db.session.get(db.Authors, author_id)
     else:
         author = calibre_db.session.query(db.Authors).get(author_id)
@@ -701,6 +792,64 @@ def render_category_books(page, book_id, order):
                                  title=_("Category: %(name)s", name=tagsname), page="category", order=order[1])
 
 
+@web.route("/customproperties/<int:column_id>/<book_id>", defaults={'page': 1})
+@web.route("/customproperties/<int:column_id>/<book_id>/page/<int:page>")
+@login_required_if_no_ano
+def custom_property_books(column_id, book_id, page):
+    column = get_browseable_custom_column(column_id)
+    if not column or not current_user.check_visibility(constants.SIDEBAR_CATEGORY):
+        abort(404)
+    page_key = custom_column_page(column_id)
+    sort_param = request.args.get('sort_param', 'stored').lower()
+    order = get_sort_function(sort_param, page_key)
+    relation = getattr(db.Books, page_key)
+    if book_id == 'none':
+        entries, random, pagination = calibre_db.fill_indexpage(page, 0,
+                                                                db.Books,
+                                                                ~relation.any(),
+                                                                [order[0][0], db.Series.name, db.Books.series_index],
+                                                                True, config.config_read_column,
+                                                                db.books_series_link,
+                                                                db.Books.id == db.books_series_link.c.book,
+                                                                db.Series)
+        value_name = _("None")
+    else:
+        if getattr(column, 'normalized', False):
+            value = calibre_db.session.query(db.cc_classes[column_id]).filter(db.cc_classes[column_id].id == book_id).first()
+            if not value:
+                abort(404)
+            val = value.value
+            filter_expr = relation.any(db.cc_classes[column_id].id == book_id)
+        else:
+            val = book_id
+            if column.datatype == 'bool':
+                val = (str(book_id).lower() == 'true')
+            elif column.datatype == 'int':
+                try: val = int(book_id)
+                except ValueError: abort(404)
+            elif column.datatype == 'float':
+                try: val = float(book_id)
+                except ValueError: abort(404)
+            elif column.datatype == 'datetime':
+                from datetime import datetime
+                try: val = datetime.strptime(book_id[:19], "%Y-%m-%d %H:%M:%S")
+                except ValueError: abort(404)
+            filter_expr = relation.any(db.cc_classes[column_id].value == val)
+
+        entries, random, pagination = calibre_db.fill_indexpage(page, 0,
+                                                                db.Books,
+                                                                filter_expr,
+                                                                [order[0][0], db.Series.name, db.Books.series_index],
+                                                                True, config.config_read_column,
+                                                                db.books_series_link,
+                                                                db.Books.id == db.books_series_link.c.book,
+                                                                db.Series)
+        value_name = format_custom_column_value(column, val)
+    return render_title_template('index.html', random=random, entries=entries, pagination=pagination, id=book_id,
+                                 title=_("%(column)s: %(name)s", column=column.name, name=value_name),
+                                 page=page_key, order=order[1])
+
+
 def render_language_books(page, name, order):
     try:
         if name.lower() != "none":
@@ -711,7 +860,7 @@ def render_language_books(page, name, order):
             lang_name = _("None")
     except KeyError:
         abort(404)
-    if name == "none":
+    if name.lower() == "none":
         entries, random, pagination = calibre_db.fill_indexpage(page, 0,
                                                                 db.Books,
                                                                 db.Languages.lang_code == None,
@@ -792,7 +941,7 @@ def render_archived_books(page, sort_param):
                                                                                 True,
                                                                                 True, config.config_read_column)
 
-    name = _('Archived Books') + ' (' + str(len(archived_book_ids)) + ')'
+    name = _('Archived Books') + ' (' + str(len(entries)) + ')'
     page_name = "archived"
     return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
                                  title=name, page=page_name, order=sort_param[1])
@@ -809,13 +958,18 @@ def index(page):
     return render_books_list("newest", sort_param, 1, page)
 
 
-@web.route('/<data>/<sort_param>', defaults={'page': 1, 'book_id': 1})
-@web.route('/<data>/<sort_param>/', defaults={'page': 1, 'book_id': 1})
-@web.route('/<data>/<sort_param>/<book_id>', defaults={'page': 1})
-@web.route('/<data>/<sort_param>/<book_id>/<int:page>')
 @login_required_if_no_ano
 def books_list(data, sort_param, book_id, page):
     return render_books_list(data, sort_param, book_id, page)
+
+# Limit number of routes to avoid redirects
+data =["rated", "discover", "unread", "read", "hot", "download", "author", "publisher", "series", "ratings", "formats",
+       "category", "language", "archived", "search", "advsearch", "newest"]
+for d in data:
+    web.add_url_rule('/{}/<sort_param>'.format(d), view_func=books_list, defaults={'page': 1, 'book_id': 1, "data": d})
+    web.add_url_rule('/{}/<sort_param>/'.format(d), view_func=books_list, defaults={'page': 1, 'book_id': 1, "data": d})
+    web.add_url_rule('/{}/<sort_param>/<book_id>'.format(d), view_func=books_list, defaults={'page': 1, "data": d})
+    web.add_url_rule('/{}/<sort_param>/<book_id>/<int:page>'.format(d), defaults={"data": d}, view_func=books_list)
 
 
 @web.route("/table")
@@ -824,7 +978,7 @@ def books_table():
     visibility = current_user.view_settings.get('table', {})
     cc = calibre_db.get_cc_columns(config, filter_config_custom_read=True)
     return render_title_template('book_table.html', title=_("Books List"), cc=cc, page="book_table",
-                                 visiblility=visibility)
+                                 visibility=visibility)
 
 
 @web.route("/ajax/listbooks")
@@ -837,7 +991,8 @@ def list_books():
     order = request.args.get("order", "").lower()
     state = None
     join = tuple()
-
+    if not order in ["asc", "desc", ""]:
+        order = "asc"
     if sort_param == "state":
         state = json.loads(request.args.get("state", "[]"))
     elif sort_param == "tags":
@@ -857,6 +1012,10 @@ def list_books():
     elif sort_param == "languages":
         order = [db.Languages.lang_code.asc()] if order == "asc" else [db.Languages.lang_code.desc()]
         join = db.books_languages_link, db.Books.id == db.books_languages_link.c.book, db.Languages
+    elif sort_param == "ratings":
+        order = [func.coalesce(db.Ratings.rating, 0).asc()] if order == "asc" \
+            else [func.coalesce(db.Ratings.rating, 0).desc()]
+        join = db.books_ratings_link, db.Books.id == db.books_ratings_link.c.book, db.Ratings
     elif order and sort_param in ["sort", "title", "authors_sort", "series_index"]:
         order = [text(sort_param + " " + order)]
     elif not state:
@@ -940,9 +1099,8 @@ def author_list():
         char_list = query_char_list(db.Authors.sort, db.books_authors_link)
         # If not creating a copy, readonly databases can not display authornames with "|" in it as changing the name
         # starts a change session
-        author_copy = copy.deepcopy(entries)
-        for entry in author_copy:
-            entry.Authors.name = entry.Authors.name.replace('|', ',')
+        author_copy = [(SimpleNamespace(id=author.id, name=author.name.replace('|', ','), sort=author.sort), count)
+                       for author, count in entries]
         return render_title_template('list.html', entries=author_copy, folder='web.books_list', charlist=char_list,
                                      title="Authors", page="authorlist", data='author', order=order_no)
     else:
@@ -998,6 +1156,27 @@ def publisher_list():
         abort(404)
 
 
+@web.route("/customproperties/<int:column_id>")
+@login_required_if_no_ano
+def custom_property_list(column_id):
+    column = get_browseable_custom_column(column_id)
+    if not column or not current_user.check_visibility(constants.SIDEBAR_CATEGORY):
+        abort(404)
+    page_key = custom_column_page(column_id)
+    if current_user.get_view_property(page_key, 'dir') == 'desc':
+        order = db.cc_classes[column_id].value.desc()
+        order_no = 0
+    else:
+        order = db.cc_classes[column_id].value.asc()
+        order_no = 1
+    entries = get_custom_column_entries(column, order)
+    entries = sorted(entries, key=lambda x: x[0].name.lower(), reverse=not order_no)
+    char_list = generate_char_list(entries)
+    return render_title_template('list.html', entries=entries, folder='web.custom_property_books', charlist=char_list,
+                                 title=column.name, page=page_key, data=page_key, order=order_no,
+                                 custom_column=column)
+
+
 @web.route("/series")
 @login_required_if_no_ano
 def series_list():
@@ -1020,7 +1199,7 @@ def series_list():
                             .count())
             if no_series_count:
                 entries.append([db.Category(_("None"), "-1"), no_series_count])
-            entries = sorted(entries, key=lambda x: x[0].name.lower(), reverse=not order_no)
+            entries = sorted(entries, key=lambda x: (x[0].sort or x[0].name).lower(), reverse=not order_no)
             return render_title_template('list.html',
                                          entries=entries,
                                          folder='web.books_list',
@@ -1053,19 +1232,20 @@ def ratings_list():
         else:
             order = db.Ratings.rating.asc()
             order_no = 1
-        entries = calibre_db.session.query(db.Ratings, func.count('books_ratings_link.book').label('count'),
-                                           (db.Ratings.rating / 2).label('name')) \
+        entries = calibre_db.session.query(db.Ratings, func.count('books_ratings_link.book').label('count')) \
             .join(db.books_ratings_link).join(db.Books).filter(calibre_db.common_filters()) \
             .filter(db.Ratings.rating > 0) \
             .group_by(text('books_ratings_link.rating')).order_by(order).all()
+        formatted_entries = [[db.Category('%.1f' % (entry[0].rating / 2), entry[0].id, rating=entry[0].rating), entry[1]]
+                             for entry in entries]
         no_rating_count = (calibre_db.session.query(db.Books)
                            .outerjoin(db.books_ratings_link).outerjoin(db.Ratings)
                            .filter(or_(db.Ratings.rating == None, db.Ratings.rating == 0))
                            .filter(calibre_db.common_filters())
                            .count())
         if no_rating_count:
-            entries.append([db.Category(_("None"), "-1", -1), no_rating_count])
-        entries = sorted(entries, key=lambda x: x[0].rating, reverse=not order_no)
+            formatted_entries.append([db.Category(_("None"), "-1", -1), no_rating_count])
+        entries = sorted(formatted_entries, key=lambda x: x[0].rating, reverse=not order_no)
         return render_title_template('list.html', entries=entries, folder='web.books_list', charlist=list(),
                                      title=_("Ratings list"), page="ratingslist", data="ratings", order=order_no)
     else:
@@ -1189,18 +1369,21 @@ def get_robots():
 @viewer_required
 def serve_book(book_id, book_format, anyname):
     book_format = book_format.split(".")[0]
-    book = calibre_db.get_book(book_id)
+    book = calibre_db.get_filtered_book(book_id)
+    if not book:
+        return "File not in Database"
     data = calibre_db.get_book_format(book_id, book_format.upper())
     if not data:
         return "File not in Database"
     range_header = request.headers.get('Range', None)
-
+    if not range_header:
+        log.info('Serving book: \'%s\' to %s - %s', data.name, current_user.name,
+                 request.headers.get('X-Forwarded-For', request.remote_addr))
     if config.config_use_google_drive:
         try:
             headers = Headers()
             headers["Content-Type"] = mimetypes.types_map.get('.' + book_format, "application/octet-stream")
-            if not range_header:
-                log.info('Serving book: %s', data.name)
+            if not range_header:                
                 headers['Accept-Ranges'] = 'bytes'
             df = getFileFromEbooksFolder(book.path, data.name + "." + book_format)
             return do_gdrive_download(df, headers, (book_format.upper() == 'TXT'))
@@ -1209,7 +1392,6 @@ def serve_book(book_id, book_format, anyname):
             return "File Not Found"
     else:
         if book_format.upper() == 'TXT':
-            log.info('Serving book: %s', data.name)
             try:
                 rawdata = open(os.path.join(config.get_book_path(), book.path, data.name + "." + book_format),
                                "rb").read()
@@ -1226,11 +1408,10 @@ def serve_book(book_id, book_format, anyname):
             except FileNotFoundError:
                 log.error("File Not Found")
                 return "File Not Found"
-        # enable byte range read of pdf
+        # enable byte range read of PDF
         response = make_response(
             send_from_directory(os.path.join(config.get_book_path(), book.path), data.name + "." + book_format))
         if not range_header:
-            log.info('Serving book: %s', data.name)
             response.headers['Accept-Ranges'] = 'bytes'
         return response
 
@@ -1240,7 +1421,12 @@ def serve_book(book_id, book_format, anyname):
 @login_required_if_no_ano
 @download_required
 def download_link(book_id, book_format, anyname):
-    client = "kobo" if "Kobo" in request.headers.get('User-Agent') else ""
+    if "kindle" in request.headers.get('User-Agent', "").lower():
+        client = "kindle"
+    elif "Kobo" in request.headers.get('User-Agent', "").lower():
+        client = "kobo"
+    else:
+        client = ""
     return get_download_link(book_id, book_format, client)
 
 
@@ -1248,9 +1434,16 @@ def download_link(book_id, book_format, anyname):
 @login_required_if_no_ano
 @download_required
 def send_to_ereader(book_id, book_format, convert):
+    book = calibre_db.get_filtered_book(book_id)
+    allowed_formats = check_send_to_ereader(book) if book else []
+    is_allowed = any(
+        option.get('format', '').lower() == book_format.lower() and int(option.get('convert', -1)) == convert
+        for option in allowed_formats
+    )
+    if not is_allowed:
+        return make_response(jsonify(type="danger", message=_("Book format not supported")))
     if not config.get_mail_server_configured():
-        response = [{'type': "danger", 'message': _("Please configure the SMTP mail settings first...")}]
-        return Response(json.dumps(response), mimetype='application/json')
+        return make_response(jsonify(type="danger", message=_("Please configure the SMTP mail settings first...")))
     elif current_user.kindle_mail:
         result = send_mail(book_id, book_format, convert, current_user.kindle_mail, config.get_book_path(),
                            current_user.name)
@@ -1262,7 +1455,7 @@ def send_to_ereader(book_id, book_format, convert):
             response = [{'type': "danger", 'message': _("Oops! There was an error sending book: %(res)s", res=result)}]
     else:
         response = [{'type': "danger", 'message': _("Oops! Please update your profile with a valid eReader Email.")}]
-    return Response(json.dumps(response), mimetype='application/json')
+    return make_response(jsonify(response))
 
 
 # ################################### Login Logout ##################################################################
@@ -1274,15 +1467,6 @@ def register_post():
     if not config.config_public_reg:
         abort(404)
     to_save = request.form.to_dict()
-    try:
-        limiter.check()
-    except RateLimitExceeded:
-        flash(_(u"Please wait one minute to register next user"), category="error")
-        return render_title_template('register.html', config=config, title=_("Register"), page="register")
-    except (ConnectionError, Exception) as e:
-        log.error("Connection error to limiter backend: %s", e)
-        flash(_("Connection error to limiter backend, please contact your administrator"), category="error")
-        return render_title_template('register.html', config=config, title=_("Register"), page="register")
     if current_user is not None and current_user.is_authenticated:
         return redirect(url_for('web.index'))
     if not config.get_mail_server_configured():
@@ -1313,7 +1497,7 @@ def register_post():
             ub.session.commit()
             if feature_support['oauth']:
                 register_user_with_oauth(content)
-            send_registration_mail(strip_whitespaces(to_save.get("email", "")), nickname, password)
+            send_registration_mail(strip_whitespaces(to_save.get("email", "")), nickname, password, locale=content.locale)
         except Exception:
             ub.session.rollback()
             flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
@@ -1343,7 +1527,7 @@ def register():
 def handle_login_user(user, remember, message, category):
     login_user(user, remember=remember)
     flash(message, category=category)
-    [limiter.limiter.storage.clear(k.key) for k in limiter.current_limits]
+    [limiter.limiter.clear(limit.limit, *limit.request_args) for limit in limiter.current_limits]
     return redirect(get_redirect_location(request.form.get('next', None), "web.index"))
 
 
@@ -1359,6 +1543,66 @@ def render_login(username="", password=""):
                                  password=password,
                                  oauth_check=oauth_check,
                                  mail=config.get_mail_server_configured(), page="login")
+
+
+def render_password_reset(token):
+    return render_title_template('reset_password.html',
+                                 title=_("Reset Password"),
+                                 config=config,
+                                 token=token,
+                                 page="login")
+
+
+@web.route('/reset-password/<token>', methods=['GET', 'POST'])
+def reset_password_token(token):
+    auth_token = ub.session.query(ub.RemoteAuthToken).filter(ub.RemoteAuthToken.auth_token == token).\
+        filter(ub.RemoteAuthToken.token_type == 2).first()
+    now = datetime.now()
+    if auth_token is None or now > auth_token.expiration:
+        if auth_token is not None:
+            ub.session.delete(auth_token)
+            ub.session_commit()
+        flash(_(u"The password reset link is invalid or has expired."), category="error")
+        return redirect(url_for('web.login'))
+
+    if request.method == 'POST':
+        password = request.form.get('password', '')
+        confirm_password = request.form.get('confirm_password', '')
+        if not password:
+            flash(_(u"Please enter a new password."), category="error")
+            return render_password_reset(token)
+        if password != confirm_password:
+            flash(_(u"Passwords do not match."), category="error")
+            return render_password_reset(token)
+
+        user = ub.session.query(ub.User).filter(ub.User.id == auth_token.user_id).first()
+        if user is None or user.name == "Guest":
+            ub.session.delete(auth_token)
+            ub.session_commit()
+            flash(_(u"The password reset link is invalid or has expired."), category="error")
+            return redirect(url_for('web.login'))
+
+        try:
+            validated_password = valid_password(password)
+        except Exception as ex:
+            flash(str(ex), category="error")
+            return render_password_reset(token)
+        user.password = generate_password_hash(validated_password)
+
+        try:
+            ub.session.query(ub.RemoteAuthToken).filter(ub.RemoteAuthToken.user_id == user.id).\
+                filter(ub.RemoteAuthToken.token_type == 2).delete()
+            ub.session.commit()
+        except (OperationalError, InvalidRequestError) as ex:
+            ub.session.rollback()
+            log.error_or_exception(ex)
+            flash(_(u"An unknown error occurred. Please try again later."), category="error")
+            return render_password_reset(token)
+
+        flash(_(u"Your password has been updated. Please log in."), category="success")
+        return redirect(url_for('web.login'))
+
+    return render_password_reset(token)
 
 
 @web.route('/login', methods=['GET'])
@@ -1377,15 +1621,6 @@ def login():
 def login_post():
     form = request.form.to_dict()
     username = strip_whitespaces(form.get('username', "")).lower().replace("\n","").replace("\r","")
-    try:
-        limiter.check()
-    except RateLimitExceeded:
-        flash(_("Please wait one minute before next login"), category="error")
-        return render_login(username, form.get("password", ""))
-    except (ConnectionError, Exception) as e:
-        log.error("Connection error to limiter backend: %s", e)
-        flash(_("Connection error to limiter backend, please contact your administrator"), category="error")
-        return render_login(username, form.get("password", ""))
     if current_user is not None and current_user.is_authenticated:
         return redirect(url_for('web.index'))
     if config.config_login_type == constants.LOGIN_LDAP and not services.ldap:
@@ -1419,17 +1654,21 @@ def login_post():
     else:
         ip_address = request.headers.get('X-Forwarded-For', request.remote_addr)
         if form.get('forgot', "") == 'forgot':
-            if user is not None and user.name != "Guest":
-                ret, __ = reset_password(user.id)
-                if ret == 1:
-                    flash(_(u"New Password was sent to your email address"), category="info")
-                    log.info('Password reset for user "%s" IP-address: %s', username, ip_address)
-                else:
-                    log.error(u"An unknown error occurred. Please try again later")
-                    flash(_(u"An unknown error occurred. Please try again later."), category="error")
-            else:
+            if not username:
                 flash(_(u"Please enter valid username to reset password"), category="error")
-                log.warning('Username missing for password reset IP-address: %s', ip_address)
+                log.warning('Username field empty for password reset IP-address: %s', ip_address)
+            else:
+                if user is not None and user.name != "Guest" and user.email:
+                    token = create_password_reset_token(user.id)
+                    if token:
+                        reset_link = url_for('web.reset_password_token', token=token, _external=True)
+                        send_password_reset_mail(user.email, user.name, reset_link, user.locale)
+                        log.info('Password reset link generated for user "%s" IP-address: %s', username, ip_address)
+                    else:
+                        log.error('Could not generate password reset token for user "%s" IP-address: %s',
+                                  username, ip_address)
+                flash(_(u"If the username exists, you will receive an email with password reset instructions."),
+                      category="info")
         else:
             if user and check_password_hash(str(user.password), form['password']) and user.name != "Guest":
                 config.config_is_initial = False
@@ -1441,7 +1680,7 @@ def login_post():
             else:
                 log.warning('Login failed for user "{}" IP-address: {}'.format(username, ip_address))
                 flash(_(u"Wrong Username or Password"), category="error")
-    return render_login(username, form.get("password", ""))
+    return render_login(username, form.get("password", "")), 401
 
 
 @web.route('/logout')
@@ -1487,7 +1726,7 @@ def change_profile(kobo_support, local_oauth_check, oauth_status, translations, 
         current_user.locale = to_save.get("locale", "en")
         old_state = current_user.kobo_only_shelves_sync
         # 1 -> 0: nothing has to be done
-        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelfs which
+        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelves which
         # don't have to be synced have to be removed (added to Shelf archive)
         current_user.kobo_only_shelves_sync = int(to_save.get("kobo_only_shelves_sync") == "on") or 0
         if old_state == 0 and current_user.kobo_only_shelves_sync == 1:
@@ -1580,9 +1819,10 @@ def read_book(book_id, book_format):
         bookmark = ub.session.query(ub.Bookmark).filter(and_(ub.Bookmark.user_id == int(current_user.id),
                                                              ub.Bookmark.book_id == book_id,
                                                              ub.Bookmark.format == book_format.upper())).first()
-    if book_format.lower() == "epub":
-        log.debug("Start epub reader for %d", book_id)
-        return render_title_template('read.html', bookid=book_id, title=book.title, bookmark=bookmark)
+    if book_format.lower() == "epub" or book_format.lower() == "kepub":
+        log.debug("Start [k]epub reader for %d", book_id)
+        return render_title_template('read.html', bookid=book_id, title=book.title, bookmark=bookmark,
+                                     book_format=book_format)
     elif book_format.lower() == "pdf":
         log.debug("Start pdf reader for %d", book_id)
         return render_title_template('readpdf.html', pdffile=book_id, title=book.title)
@@ -1607,9 +1847,38 @@ def read_book(book_id, book_format):
                 return serve_book.__closure__[0].cell_contents(book_id, book_format.lower(), anyname="")
         for fileExt in constants.EXTENSIONS_VIDEO:
             if book_format.lower() == fileExt:
-                entries = calibre_db.get_filtered_book(book_id)
                 log.debug("Start video watching for %d", book_id)
-                return serve_book.__closure__[0].cell_contents(book_id, book_format.lower(), anyname="")
+                if config.config_use_google_drive:
+                    # log.debug(f"Video {fileExt} for book {book_id}: routing to serve_book for GDrive.")
+                    # return serve_book.__closure__[0].cell_contents(book_id, fileExt, anyname="")
+                    flash(_("Video streaming via Google Drive is not implemented yet."), category="error")
+                    return redirect(url_for("web.index"))
+                else:                    
+                    video_folder_path = os.path.join(config.config_calibre_dir, book.path)
+                    absolute_video_file_path = None
+    
+                    for file_in_dir in os.listdir(video_folder_path):
+                        if file_in_dir.lower().endswith("." + fileExt):
+                            absolute_video_file_path = os.path.join(video_folder_path, file_in_dir)
+                            break
+
+                    # Construct path relative to Calibre library root for X-Accel-Redirect URI
+                    if absolute_video_file_path.startswith(config.config_calibre_dir):
+                        path_relative = os.path.relpath(absolute_video_file_path, config.config_calibre_dir)
+                    else:
+                        log.error(f"Video path {absolute_video_file_path} not under config_calibre_dir {config.config_calibre_dir}")
+                        flash(_("Oops! Video path configuration error."), category="error")
+                        return redirect(url_for("web.index"))
+
+                    uri_path_component = quote(path_relative.replace(os.sep, "/"))
+                    internal_video_path = f"/protected-stream/{uri_path_component}"
+
+                    accel_response = make_response("")
+                    accel_response.headers['X-Accel-Redirect'] = internal_video_path
+                    mimetype = f'video/{fileExt}'
+                    accel_response.headers['Content-Type'] = mimetype
+                    
+                    return accel_response
         for fileExt in ["cbr", "cbt", "cbz"]:
             if book_format.lower() == fileExt:
                 all_name = str(book_id)
@@ -1653,6 +1922,11 @@ def show_book(book_id):
         entry.email_share_list = check_send_to_ereader(entry)
         entry.reader_list = check_read_formats(entry)
 
+        entry.reader_list_sizes = dict()
+        for data in entry.data:
+            if data.format.lower() in entry.reader_list:
+                entry.reader_list_sizes[data.format.lower()] = data.uncompressed_size
+
         entry.audio_entries = []
         entry.video_entries = []
         entry.image_entries = []
@@ -1663,6 +1937,12 @@ def show_book(book_id):
                 entry.video_entries.append(media_format.format.lower())
             if media_format.format.lower() in constants.EXTENSIONS_IMAGE:
                 entry.image_entries.append(media_format.format.lower())
+
+        entry.user_comments = ub.session.query(ub.ContentComments).filter(ub.ContentComments.book_id == book_id).order_by(ub.ContentComments.created_at.desc()).all()
+        if current_user.is_authenticated:
+            entry.user_rating = ub.session.query(ub.ContentRatings).filter(ub.ContentRatings.book_id == book_id, ub.ContentRatings.user_id == int(current_user.id)).first()
+        else:
+            entry.user_rating = None
 
         return render_title_template('detail.html',
                                      entry=entry,

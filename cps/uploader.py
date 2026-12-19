@@ -21,6 +21,7 @@ import datetime
 import os
 import hashlib
 import subprocess
+from contextlib import closing
 # import shlex
 import shutil
 import sqlite3
@@ -34,31 +35,30 @@ from .string_helper import strip_whitespaces
 
 log = logger.create()
 
-try:
-    from wand.image import Image, Color
-    from wand import version as ImageVersion
-    from wand.exceptions import PolicyError
-    use_generic_pdf_cover = False
-except (ImportError, RuntimeError) as e:
-    log.debug('Cannot import Image, generating pdf covers for pdf uploads will not work: %s', e)
-    use_generic_pdf_cover = True
+from .imagemagick import Image, Color, ImageVersion, PolicyError, use_pdf_cover, pdf_import_error
+use_generic_pdf_cover = not use_pdf_cover
+if use_generic_pdf_cover:
+    log.debug('Cannot import Image, generating pdf covers for pdf uploads will not work: %s', pdf_import_error)
 
 try:
     from pypdf import PdfReader
+    from pypdf.generic import NullObject
     use_pdf_meta = True
 except ImportError as ex:
     log.debug('PyPDF is recommended for best performance in metadata extracting from pdf files: %s', ex)
     try:
         from PyPDF2 import PdfReader
+        from pypdf.generic import NullObject
         use_pdf_meta = True
     except ImportError as ex:
         log.debug('PyPDF is recommended for best performance in metadata extracting from pdf files: %s', ex)
         log.debug('PyPdf2 is also possible for metadata extracting from pdf files, but not recommended anymore')
         try:
             from PyPDF3 import PdfFileReader as PdfReader
+            from pypdf.generic import NullObject
             use_pdf_meta = True
         except ImportError as e:
-            log.debug('Cannot import PyPDF3/PyPDF2, extracting pdf metadata will not work: %s / %s', e)
+            log.debug('Cannot import PyPDF3/PyPDF2, extracting pdf metadata will not work: %s', e)
             use_pdf_meta = False
 
 try:
@@ -67,6 +67,13 @@ try:
 except ImportError as e:
     log.debug('Cannot import epub, extracting epub metadata will not work: %s', e)
     use_epub_meta = False
+
+try:
+    from . import mobi
+    use_mobi_meta = True
+except ImportError as e:
+    log.debug('Cannot import mobi, extracting mobi metadata will not work: %s', e)
+    use_mobi_meta = False
 
 try:
     from . import fb2
@@ -91,6 +98,8 @@ def process(tmp_file_path, original_file_name, original_file_extension, rar_exec
             meta = pdf_meta(tmp_file_path, original_file_name, original_file_extension, no_cover)
         elif extension_upper in [".KEPUB", ".EPUB"] and use_epub_meta is True:
             meta = epub.get_epub_info(tmp_file_path, original_file_name, original_file_extension, no_cover)
+        elif extension_upper in [".MOBI", ".AZW", ".AZW3", ".PRC", ".POBI"] and use_mobi_meta is True:
+            meta = mobi.get_mobi_info(tmp_file_path, original_file_name, original_file_extension, no_cover)
         elif ".FB2" == extension_upper and use_fb2_meta is True:
             meta = fb2.get_fb2_info(tmp_file_path, original_file_extension)
         elif extension_upper in ['.CBZ', '.CBT', '.CBR', ".CB7"]:
@@ -216,10 +225,12 @@ def pdf_meta(tmp_file_path, original_file_name, original_file_extension, no_cove
         if subject == '':
             subject = doc_info.subject or ""
         if tags == '' and '/Keywords' in doc_info:
-            if isinstance(doc_info['/Keywords'], bytes):
-                tags = doc_info['/Keywords'].decode('utf-8')
-            else:
-                tags = doc_info['/Keywords']
+            keywords = doc_info['/Keywords']
+            if not isinstance(keywords, NullObject):
+                if isinstance(keywords, bytes):
+                    tags = keywords.decode('utf-8')
+                else:
+                    tags = keywords
     else:
         title = original_file_name
 
@@ -243,7 +254,7 @@ def pdf_preview(tmp_file_path, tmp_dir):
     if use_generic_pdf_cover:
         return None
     try:
-        cover_file_name = os.path.join(os.path.dirname(tmp_file_path), "cover.jpg")
+        cover_file_name = tmp_file_path + ".jpg"
         with Image() as img:
             img.options["pdf:use-cropbox"] = "true"
             img.read(filename=tmp_file_path + '[0]', resolution=150)
@@ -251,7 +262,7 @@ def pdf_preview(tmp_file_path, tmp_dir):
             if img.alpha_channel:
                 img.alpha_channel = 'remove'
                 img.background_color = Color('white')
-            img.save(filename=os.path.join(tmp_dir, cover_file_name))
+            img.save(filename=cover_file_name)
         return cover_file_name
     except PolicyError as ex:
         log.warning('Pdf extraction forbidden by Imagemagick policy: %s', ex)
@@ -264,10 +275,10 @@ def pdf_preview(tmp_file_path, tmp_dir):
 
 def video_metadata(tmp_file_path, original_file_name, original_file_extension):
     if '[' in original_file_name and ']' in original_file_name:
-        video_id = original_file_name.split('[')[1].split(']')[0]
+        video_id = original_file_name.split('[')[-1].split(']')[0]
         video_url = None
         if os.path.isfile(XKLB_DB_FILE):
-            with sqlite3.connect(XKLB_DB_FILE) as conn:
+            with closing(sqlite3.connect(XKLB_DB_FILE)) as conn:
                 conn.row_factory = sqlite3.Row
                 c = conn.cursor()
                 # 2024-02-17: Dedup Design Evolving... https://github.com/iiab/calibre-web/pull/125
@@ -282,19 +293,22 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                     pubdate = row['time_uploaded']
                     pubdate = datetime.datetime.fromtimestamp(pubdate).strftime('%Y-%m-%d %H:%M:%S')
                     # find cover file
-                    if os.path.isdir(os.path.dirname(row['path'])):
-                        for file in os.listdir(os.path.dirname(row['path'])):
+                    video_stem = os.path.splitext(os.path.basename(row['path']))[0]
+                    cover_file_path = None
+                    thumbnail_dir = os.path.dirname(row['path'])
+                    if os.path.isdir(thumbnail_dir):
+                        for file in os.listdir(thumbnail_dir):
                             # 2024-05-30: YouTube (via yt_dlp and xklb) delivers WebP thumbnails by default, and occasionally also JPG thumbnails.
                             # Vimeo seems to deliver JPG thumbnails every time.
                             # FYI yt_dlp uses YouTube and Vimeo "extractors" -- among ~1810 websites it can scrape:
                             # https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md
                             # https://github.com/yt-dlp/yt-dlp/tree/master/yt_dlp/extractor
-                            if file.lower().endswith(('.webp', '.jpg', '.png', '.gif')) and os.path.splitext(file)[0] == os.path.splitext(os.path.basename(row['path']))[0]:
-                                cover_file_path = os.path.join(os.path.dirname(row['path']), file)
+                            if file.lower().endswith(('.webp', '.jpg', '.png', '.gif')) and os.path.splitext(file)[0] == video_stem:
+                                cover_file_path = os.path.join(thumbnail_dir, file)
                                 break
-                    else:
-                        log.warning('Cannot find thumbnail file, using default cover')
-                        cover_file_path = os.path.splitext(tmp_file_path)[0] + '.cover.jpg'
+                    if cover_file_path is None:
+                        log.warning('Cannot find thumbnail file, using a frame from the video')
+                        cover_file_path = generate_video_cover(tmp_file_path)
                     c.execute("SELECT * FROM captions WHERE media_id=?", (row['id'],))
                     row = c.fetchone()
                     description = f"{row['text']}<br><br>Original Internet URL: <a href='{video_url}' target='_blank'>{video_url}</a>" if row is not None else ''
@@ -345,6 +359,10 @@ def generate_video_cover(tmp_file_path):
     try:
         ffmpeg_result = subprocess.run(ffmpeg_args, capture_output=True, check=True)
         log.debug(f"ffmpeg output: {ffmpeg_result.stdout}")
+        if not os.path.isfile(ffmpeg_output_file):
+            log.error('ffmpeg completed without creating a cover file: %s', ffmpeg_output_file)
+            return None
+        return ffmpeg_output_file
 
     except Exception as e:
         log.error(f"ffmpeg failed: {e}")
