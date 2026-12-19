@@ -3,7 +3,7 @@ import re
 import requests
 import select
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO
@@ -11,6 +11,7 @@ from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STA
 from cps.subproc_wrapper import process_open
 from .. import logger
 from time import sleep
+from datetime import timezone
 
 log = logger.create()
 
