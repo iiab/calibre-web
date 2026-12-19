@@ -109,7 +109,10 @@ log "Info" "Using yt-dlp $(yt-dlp --version)"
 if [[ $XKLB_INTERNAL_CMD == "tubeadd" ]]; then
     xklb_full_cmd="lb database add video '${XKLB_DB_FILE}' '${URL_OR_SEARCH_TERM}' --force ${TUBEADD_OPTIONS} ${VERBOSITY}"
 elif [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
-    xklb_full_cmd="lb download --db '${XKLB_DB_FILE}' --video --include '${URL_OR_SEARCH_TERM}' --subs ${YT_DLP_OPTIONS} ${VERBOSITY}"
+    # yt-dlp gives up on a video when its subtitles cannot be fetched, unless
+    # errors are ignored. --ignore-errors keeps the video in that case; a
+    # download that fails is still recorded with its error.
+    xklb_full_cmd="lb download --db '${XKLB_DB_FILE}' --video --include '${URL_OR_SEARCH_TERM}' --subs --ignore-errors ${YT_DLP_OPTIONS} ${VERBOSITY}"
 elif [[ $XKLB_INTERNAL_CMD == "search" ]]; then
     xklb_full_cmd="lb database search '${XKLB_DB_FILE}' media '${URL_OR_SEARCH_TERM}'"
 else
