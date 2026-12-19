@@ -135,7 +135,7 @@ class TaskMetadataExtract(CalibreTask):
         for requested_url in requested_urls.keys():
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
-                time_uploaded = datetime.utcfromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0])
+                time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
                 days_since_publish = (now - time_uploaded).days or 1
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except Exception as e:
