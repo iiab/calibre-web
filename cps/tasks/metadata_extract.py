@@ -1,7 +1,7 @@
 import os
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from flask_babel import lazy_gettext as N_, gettext as _
 from markupsafe import Markup
 from cps import ub
@@ -24,7 +24,7 @@ class TaskMetadataExtract(CalibreTask):
         self.media_url_link = url_link(self.media_url)
         self.is_playlist = None
         self.current_user_name = current_user_name
-        self.start_time = self.end_time = datetime.now()
+        self.start_time = self.end_time = datetime.now(timezone.utc)
         self.stat = STAT_WAITING
         self.progress = 0
         self.columns = None
@@ -143,11 +143,11 @@ class TaskMetadataExtract(CalibreTask):
                 if "shorts" not in url and url not in failed_urls}
 
     def _calculate_views_per_day(self, requested_urls, conn):
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         for requested_url in requested_urls.keys():
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
-                time_uploaded = datetime.utcfromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0])
+                time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
                 days_since_publish = (now - time_uploaded).days or 1
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except Exception as e:
@@ -184,7 +184,7 @@ class TaskMetadataExtract(CalibreTask):
     def run(self, worker_thread):
         self.worker_thread = worker_thread
         log.info("Starting to fetch metadata for URL: %s", self.media_url)
-        self.start_time = self.end_time = datetime.now()
+        self.end_time = None  # the run time then counts while the task runs
         self.stat = STAT_STARTED
         self.progress = 0
 

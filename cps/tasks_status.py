@@ -54,7 +54,10 @@ def render_task_status(tasklist):
         if user == current_user.name or current_user.role_admin():
             ret = {}
             if task.start_time:
-                ret['starttime'] = format_datetime(task.start_time, format='short')
+                # start_time is timezone-aware UTC, and flask-babel would show it in UTC:
+                # show the server's local time instead, as before
+                ret['starttime'] = format_datetime(task.start_time.astimezone().replace(tzinfo=None),
+                                                   format='short')
                 ret['runtime'] = format_runtime(task.runtime)
 
             # localize the task status
