@@ -31,14 +31,16 @@ if [ "$NEEDS_UPDATE" -eq 1 ]; then
     LB_PYTHON=$(dirname "$(readlink -f "$(command -v lb || echo /nonexistent)")")/python3
     CONSTRAINTS=()
     [ -f "$SCRIPT_DIR/../requirements.txt" ] && CONSTRAINTS=(-c "$SCRIPT_DIR/../requirements.txt")
-    "$LB_PYTHON" -m pip install --upgrade "${CONSTRAINTS[@]}" \
+    "$LB_PYTHON" -m pip install --upgrade --retries 1 "${CONSTRAINTS[@]}" \
         'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs
 
     if [ $? -eq 0 ]; then
         touch "$TIMESTAMP_FILE"
         echo "Update successful. New timestamp recorded."
     else
-        echo "Error: yt-dlp update failed. Timestamp was NOT updated."
+        # Try again in an hour, not on every download
+        touch -d "$((THRESHOLD_HOURS - 1)) hours ago" "$TIMESTAMP_FILE"
+        echo "Error: yt-dlp update failed. Will retry in 1 hour."
     fi
 else
     AGE_HOURS=$((AGE_SECONDS / 3600))
