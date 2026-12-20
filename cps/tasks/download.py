@@ -15,7 +15,6 @@ from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STA
 from cps.subproc_wrapper import process_open
 from .. import logger
 from time import sleep
-from datetime import timezone
 
 log = logger.create()
 
