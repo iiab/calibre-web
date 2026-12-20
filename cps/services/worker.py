@@ -161,6 +161,15 @@ class WorkerThread(threading.Thread):
                 task.stat = STAT_CANCELLED if task.stat == STAT_WAITING else STAT_ENDED
 
 
+class TaskMarkup:
+    """A task text that holds markup, translated when the Tasks page shows it"""
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return str(self.text)
+
+
 class CalibreTask:
     __metaclass__ = abc.ABCMeta
 

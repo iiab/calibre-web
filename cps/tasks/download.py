@@ -1,10 +1,14 @@
 import os
 import re
-import requests
 import select
 import sqlite3
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
+from datetime import timezone
+from flask import g
+from markupsafe import escape, Markup
+from sqlalchemy import func
+from cps import app, ub
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
@@ -24,12 +28,11 @@ def find_downloaded_video(book_path):
 
 
 class TaskDownload(CalibreTask):
-    def __init__(self, task_message, media_url, original_url, current_user_name, shelf_id, duration, live_status):
+    def __init__(self, task_message, media_url, current_user_name, shelf_id, duration, live_status):
         super(TaskDownload, self).__init__(task_message)
         self.message = task_message
         self.media_url = media_url
-        self.media_url_link = f'<a href="{media_url}" target="_blank">{media_url}</a>'
-        self.original_url = original_url
+        self.media_url_link = url_link(media_url)
         self.current_user_name = current_user_name
         self.shelf_id = shelf_id
         self.duration = datetime.utcfromtimestamp(int(duration)).strftime("%H:%M:%S") if duration else "unknown"
@@ -69,7 +72,7 @@ class TaskDownload(CalibreTask):
                 last_progress_time = datetime.now(timezone.utc)
                 timeout = 120  # seconds
 
-                self.message = f"Downloading {self.media_url_link}..."
+                self.message = Markup("Downloading {}...").format(self.media_url_link)
                 if self.live_status == "was_live":
                     self.message += f" (formerly live video, length/duration {self.duration})"
                 while p.poll() is None:
@@ -94,7 +97,7 @@ class TaskDownload(CalibreTask):
                     else:
                         elapsed_time = (datetime.now(timezone.utc) - last_progress_time).total_seconds()
                         if elapsed_time >= timeout:
-                            self.message = f"{self.media_url_link} is taking longer than expected. It could be a stuck download due to unavailable fragments (<a href='https://github.com/yt-dlp/yt-dlp/issues/2137' target='_blank'>yt-dlp/yt-dlp#2137</a>) and/or an error in xklb's media_check. Please wait as we keep trying. See <a href='https://github.com/iiab/calibre-web/pull/223' target='_blank'>#223</a> for more info."
+                            self.message = Markup("{} is taking longer than expected. It could be a stuck download due to unavailable fragments (<a href='https://github.com/yt-dlp/yt-dlp/issues/2137' target='_blank'>yt-dlp/yt-dlp#2137</a>) and/or an error in xklb's media_check. Please wait as we keep trying. See <a href='https://github.com/iiab/calibre-web/pull/223' target='_blank'>#223</a> for more info.").format(self.media_url_link)
                     sleep(0.1)
 
                 p.wait()
@@ -120,7 +123,7 @@ class TaskDownload(CalibreTask):
                                 self._set_failure(f"{error[1]} failed to download: {error[0]}")
                             else:
                                 log.error("%s failed to download: No path or error found in the database (likely the video failed due to unavailable fragments?)", self.media_url)
-                                self._set_failure(f"{self.media_url_link} failed to download: No downloaded file was recorded in the database.")
+                                self._set_failure(Markup("{} failed to download: No downloaded file was recorded in the database.").format(self.media_url_link))
                             media_row = conn.execute(
                                 "SELECT id FROM media WHERE webpath = ?",
                                 (self.media_url,),
@@ -131,27 +134,22 @@ class TaskDownload(CalibreTask):
                             return
                     except sqlite3.Error as db_error:
                         log.error("An error occurred while trying to connect to the database: %s", db_error)
-                        self._set_failure(f"{self.media_url_link} failed to download: {db_error}")
+                        self._set_failure(Markup("{} failed to download: {}").format(self.media_url_link, db_error))
                         return
 
                     self.message = self.message + "\n" + f"Almost done..."
-                    response = requests.get(self.original_url, params={"requested_file": requested_file, "current_user_name": self.current_user_name, "shelf_id": self.shelf_id})
-                    if response.status_code == 200:
-                        log.info("Successfully sent the requested file to %s", self.original_url)
-                        file_downloaded = response.json()["file_downloaded"]
-                        self.message = f"Successfully downloaded {self.media_url_link} to <br><br>{file_downloaded}"
-                        new_video_path = response.json()["new_book_path"]
-                        new_video_path = find_downloaded_video(new_video_path)
-                        if not new_video_path:
-                            self._set_failure(f"{self.media_url_link} failed to download: Calibre-Web did not receive a video file.")
-                            return
-                        # 2024-02-17: Dedup Design Evolving... https://github.com/iiab/calibre-web/pull/125
-                        conn.execute("UPDATE media SET path = ? WHERE webpath = ?", (new_video_path, self.media_url))
-                        conn.execute("UPDATE media SET webpath = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", new_video_path))
-                        self.progress = 1.0
-                    else:
-                        log.error("Failed to send the requested file to %s", self.original_url)
-                        self._set_failure(f"{self.media_url_link} failed to download: {response.status_code} {response.reason}")
+                    book_id, book_title, new_video_path = self._add_to_library(requested_file)
+                    # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
+                    file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
+                    self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
+                    new_video_path = find_downloaded_video(new_video_path)
+                    if not new_video_path:
+                        self._set_failure(Markup("{} failed to download: Calibre-Web did not receive a video file.").format(self.media_url_link))
+                        return
+                    # 2024-02-17: Dedup Design Evolving... https://github.com/iiab/calibre-web/pull/125
+                    conn.execute("UPDATE media SET path = ? WHERE webpath = ?", (new_video_path, self.media_url))
+                    conn.execute("UPDATE media SET webpath = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", new_video_path))
+                    self.progress = 1.0
 
                 conn.close()
 
@@ -161,7 +159,7 @@ class TaskDownload(CalibreTask):
                     error = self.read_error_from_database()
                 except sqlite3.Error as db_error:
                     error = db_error
-                self._set_failure(f"{self.media_url_link} failed to download: {error or e}")
+                self._set_failure(Markup("{} failed to download: {}").format(self.media_url_link, error or e))
 
             finally:
                 self.end_time = datetime.now(timezone.utc)
@@ -173,6 +171,31 @@ class TaskDownload(CalibreTask):
 
         else:
             log.info("No media URL provided - skipping download task")
+
+    def _add_to_library(self, requested_file):
+        """Add the downloaded file to the library, and to the playlist's shelf, as the user who asked for it"""
+        from cps.editbooks import move_mediafile  # editbooks imports this module
+        ub_session = ub.init_db_thread()
+        try:
+            user = task_user(ub_session, self.current_user_name)
+            with app.test_request_context():
+                g._login_user = user  # the upload code reads current_user
+                g.media_task = True
+                book_id, book_title, book_path = move_mediafile(requested_file)
+            if self.shelf_id is not None:
+                # The book is in the library by now: a shelf that is gone or busy does not undo the download
+                try:
+                    shelf = ub_session.query(ub.Shelf).filter(ub.Shelf.id == self.shelf_id).one()
+                    max_order = ub_session.query(func.max(ub.BookShelf.order)).filter(ub.BookShelf.shelf == shelf.id).scalar()
+                    shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=(max_order or 0) + 1))
+                    shelf.last_modified = datetime.now(timezone.utc)
+                    ub_session.commit()
+                except Exception as e:
+                    ub_session.rollback()
+                    log.error("Book %s was not added to shelf %s: %s", book_id, self.shelf_id, e)
+        finally:
+            ub_session.close()
+        return book_id, book_title, book_path
 
     def read_error_from_database(self):
         """Read the error from the database"""
@@ -194,3 +217,26 @@ class TaskDownload(CalibreTask):
     @property
     def is_cancellable(self):
         return True
+
+
+def url_link(url):
+    """The address as a link that opens in a new tab, or as text when it is not a web address"""
+    if re.match(r"https?://", url, re.IGNORECASE):
+        return Markup('<a href="{0}" target="_blank">{0}</a>').format(url)
+    return escape(url)
+
+
+def guest_user(ub_session):
+    from cps.constants import ROLE_ANONYMOUS
+    return ub_session.query(ub.User).filter(ub.User.role.op('&')(ROLE_ANONYMOUS) == ROLE_ANONYMOUS).first()
+
+
+def task_user(ub_session, user_name):
+    """The user who asked for the task, or Guest if that account was renamed or deleted since"""
+    return ub_session.query(ub.User).filter(ub.User.name == user_name).first() or guest_user(ub_session)
+
+
+def lb_address(url):
+    """The address as lb-wrapper takes it: an older lb-wrapper, which stays installed until the
+    calibre-web role is installed again, places it between single quotes"""
+    return url.replace("'", "%27")

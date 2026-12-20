@@ -28,7 +28,7 @@ OUTTMPL="${TMP_DOWNLOADS_DIR}/%(extractor_key,extractor)s/%(uploader,uploader_id
 # Or download largest possible HD-style / UltraHD videos, to try to force
 # out-of-memory "502 Bad Gateway" for testing of issues like #37 and #79
 # FORMAT_OPTIONS="--format-sort=size"
-FORMAT_OPTIONS="--format=best --format-sort='tbr~1000'"
+FORMAT_OPTIONS=(--format=best "--format-sort=tbr~1000")
 
 # xklb (library) passes all these options straight to yt-dlp. Recent versions
 # of Python 3.12+ require option values to be specified using "=" instead of
@@ -36,16 +36,24 @@ FORMAT_OPTIONS="--format=best --format-sort='tbr~1000'"
 # UPDATE: Notice the lack of a space between the '-o' flag and '${OUTTMPL}'.
 # See https://github.com/iiab/calibre-web/issues/321 for the problem that this
 # (hopefully) solves.
+# Extra options from the environment are split into words as a shell would,
+# quotes and backslashes included, but nothing in them is expanded or run.
+# Every other value is passed to xklb as one argument, exactly as it was received.
 YT_DLP_EXTRA_OPTIONS="${YT_DLP_EXTRA_OPTIONS:-}"
-YT_DLP_OPTIONS="--write-thumbnail --live --live-from-start -o'${OUTTMPL}' ${FORMAT_OPTIONS} ${YT_DLP_EXTRA_OPTIONS}"
+if ! printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0' > /dev/null; then
+    echo "ERROR: YT_DLP_EXTRA_OPTIONS has an unmatched quote" >&2
+    exit 1
+fi
+mapfile -d '' -t YT_DLP_EXTRA_OPTIONS < <(printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0')
+YT_DLP_OPTIONS=(--write-thumbnail --live --live-from-start "-o${OUTTMPL}" "${FORMAT_OPTIONS[@]}" "${YT_DLP_EXTRA_OPTIONS[@]}")
 XKLB_EXTRACTOR_CONFIG="${XKLB_EXTRACTOR_CONFIG:-}"
-TUBEADD_OPTIONS=""
+TUBEADD_OPTIONS=()
 if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
-    TUBEADD_OPTIONS="--extractor-config '${XKLB_EXTRACTOR_CONFIG}'"
+    TUBEADD_OPTIONS=(--extractor-config "${XKLB_EXTRACTOR_CONFIG}")
 fi
 
 
-VERBOSITY="-vv"
+VERBOSITY=(-vv)
 
 PATTERNS=(
     "downloading*"
@@ -107,21 +115,21 @@ log "Info" "Using yt-dlp $(yt-dlp --version)"
 # fetching metadata. This will prevent hanging for playlist URLs or short URLs.
 # "...to be able to list videos that are not downloaded yet"
 if [[ $XKLB_INTERNAL_CMD == "tubeadd" ]]; then
-    xklb_full_cmd="lb database add video '${XKLB_DB_FILE}' '${URL_OR_SEARCH_TERM}' --force ${TUBEADD_OPTIONS} ${VERBOSITY}"
+    xklb_full_cmd=(lb database add video "${XKLB_DB_FILE}" "${URL_OR_SEARCH_TERM}" --force "${TUBEADD_OPTIONS[@]}" "${VERBOSITY[@]}")
 elif [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
-    xklb_full_cmd="lb download --db '${XKLB_DB_FILE}' --video --include '${URL_OR_SEARCH_TERM}' --subs ${YT_DLP_OPTIONS} ${VERBOSITY}"
+    xklb_full_cmd=(lb download --db "${XKLB_DB_FILE}" --video --include "${URL_OR_SEARCH_TERM}" --subs "${YT_DLP_OPTIONS[@]}" "${VERBOSITY[@]}")
 elif [[ $XKLB_INTERNAL_CMD == "search" ]]; then
-    xklb_full_cmd="lb database search '${XKLB_DB_FILE}' media '${URL_OR_SEARCH_TERM}'"
+    xklb_full_cmd=(lb database search "${XKLB_DB_FILE}" media "${URL_OR_SEARCH_TERM}")
 else
     log "Error" "Invalid xklb command. Please use 'tubeadd', 'dl' or 'search'."
     exit 1
 fi
 
-log "Info" "Running xklb command: ${xklb_full_cmd}"
+log "Info" "Running xklb command: ${xklb_full_cmd[*]}"
 
 # >(...) "process substitution" explained at https://unix.stackexchange.com/a/324170
 # 1>&2 redirect back-to-STDERR to avoid nested (repeat) logging, explained at https://stackoverflow.com/a/15936384
-eval "${xklb_full_cmd}" \
+"${xklb_full_cmd[@]}" \
     > >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Info" "$line"; fi; done) \
     2> >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Debug" "$line" 1>&2; fi; done) &
 # 2024-01-11: HOW THIS WORKS...
