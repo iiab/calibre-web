@@ -69,6 +69,7 @@ from .tasks.metadata_backup import TaskBackupMetadata
 from .file_helper import get_temp_dir
 from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub, replace_metadata
 from .embed_helper import do_calibre_export
+from .x_accel import x_accel_path
 
 log = logger.create()
 from .imagemagick import Image, MissingDelegateError, BlobError, use_IM, import_error as im_import_error
@@ -976,39 +977,31 @@ def save_cover(img, book_path):
 
 
 def get_x_accel_redirect_response(file_path, headers=None):
-    """Return an nginx X-Accel-Redirect response for a file under constants.X_ACCEL_ROOT.
+    """Return an nginx X-Accel-Redirect response for a file under config_calibre_dir.
 
-    nginx serves /protected-stream/<path> from X_ACCEL_ROOT (see
-    scripts/calibre-web-nginx.conf), so the file is sent by nginx instead of
-    being read by the Python process. This keeps memory use constant when
-    downloading large files.
+    nginx serves /protected-stream/<path> from the library directory (see
+    roles/calibre-web/templates/calibre-web-nginx.conf.j2), so the file is sent by
+    nginx instead of being read by the Python process. This keeps memory use
+    constant when downloading large files.
 
     Returns None when CALIBRE_DISABLE_X_ACCEL_REDIRECT is set, or when the file
-    is outside X_ACCEL_ROOT after resolving symlinks (for example a split
-    library directory or a staged copy in the temp directory), because nginx's
-    internal alias cannot reach it. Callers then fall back to Flask's
-    send_from_directory().
+    is outside the library directory after resolving symlinks (for example a
+    staged copy in the temp directory), because nginx's internal alias cannot
+    reach it. Callers then fall back to Flask's send_from_directory().
     """
     if not constants.X_ACCEL_REDIRECT:
         return None
-    library_root = os.path.realpath(constants.X_ACCEL_ROOT)
-    real_file_path = os.path.realpath(file_path)
-    try:
-        relative_path = os.path.relpath(real_file_path, library_root)
-    except ValueError:
-        # e.g. the library is on another drive on Windows
-        log.warning('Not serving %s via X-Accel-Redirect: outside X_ACCEL_ROOT %s', file_path, library_root)
-        return None
-    if relative_path in (os.curdir, os.pardir) or relative_path.startswith(os.pardir + os.sep):
-        log.warning('Not serving %s via X-Accel-Redirect: outside X_ACCEL_ROOT %s', file_path, library_root)
+    uri = x_accel_path(file_path, config.config_calibre_dir)
+    if uri is None:
+        log.warning('Not serving %s via X-Accel-Redirect: outside library %s', file_path, config.config_calibre_dir)
         return None
     response = make_response("")
     # Tornado labels responses without a Content-Type as text/html, and nginx keeps the
     # upstream type, so set it from the file extension. Callers can override it below.
-    response.headers["Content-Type"] = mimetypes.guess_type(real_file_path)[0] or "application/octet-stream"
+    response.headers["Content-Type"] = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
     # Without this, browsers may heuristically reuse a stale copy after the file is replaced.
     response.headers["Cache-Control"] = "no-cache"
-    response.headers["X-Accel-Redirect"] = "/protected-stream/" + quote(relative_path.replace(os.sep, "/"))
+    response.headers["X-Accel-Redirect"] = uri
     if headers:
         for key, value in headers.items():
             response.headers[key] = value
