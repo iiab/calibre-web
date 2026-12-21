@@ -51,12 +51,13 @@ XKLB_DB_FILE      = os.environ.get("XKLB_DB_FILE", "/library/calibre-web/xklb-me
 # Let nginx serve library files via X-Accel-Redirect instead of Flask. Enabled
 # by default because nginx must provide the internal /protected-stream/ location
 # that aliases X_ACCEL_ROOT (see scripts/calibre-web-nginx.conf). Set
-# CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to use Flask's streaming instead, for
-# example when running without nginx, since the response has no body otherwise.
+# CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 when nginx is not in front of Calibre-Web;
+# the response would otherwise have an empty body. Flask then serves files with
+# send_from_directory, which the Tornado server buffers in memory in full.
 X_ACCEL_REDIRECT = os.environ.get("CALIBRE_DISABLE_X_ACCEL_REDIRECT", "").strip().lower() not in \
     ("1", "true", "yes", "on")
 # The directory that nginx's internal /protected-stream/ alias points at. Files
-# outside this directory are streamed by Flask instead.
+# outside this directory are served by Flask instead.
 X_ACCEL_ROOT = os.environ.get("CALIBRE_X_ACCEL_ROOT", "/library/calibre-web")
 
 # Maximum number of videos to download, from a playlist or channel

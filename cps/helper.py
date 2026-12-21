@@ -983,24 +983,31 @@ def get_x_accel_redirect_response(file_path, headers=None):
     being read by the Python process. This keeps memory use constant when
     downloading large files.
 
-    Enabled by default. Set CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to return None.
-    Also returns None when the file is outside X_ACCEL_ROOT (for example a split
+    Returns None when CALIBRE_DISABLE_X_ACCEL_REDIRECT is set, or when the file
+    is outside X_ACCEL_ROOT after resolving symlinks (for example a split
     library directory or a staged copy in the temp directory), because nginx's
     internal alias cannot reach it. Callers then fall back to Flask's
     send_from_directory().
     """
     if not constants.X_ACCEL_REDIRECT:
         return None
-    library_root = constants.X_ACCEL_ROOT
-    file_path = os.path.abspath(file_path)
+    library_root = os.path.realpath(constants.X_ACCEL_ROOT)
+    real_file_path = os.path.realpath(file_path)
     try:
-        relative_path = os.path.relpath(file_path, os.path.abspath(library_root))
+        relative_path = os.path.relpath(real_file_path, library_root)
     except ValueError:
         # e.g. the library is on another drive on Windows
+        log.warning('Not serving %s via X-Accel-Redirect: outside X_ACCEL_ROOT %s', file_path, library_root)
         return None
     if relative_path in (os.curdir, os.pardir) or relative_path.startswith(os.pardir + os.sep):
+        log.warning('Not serving %s via X-Accel-Redirect: outside X_ACCEL_ROOT %s', file_path, library_root)
         return None
     response = make_response("")
+    # Tornado labels responses without a Content-Type as text/html, and nginx keeps the
+    # upstream type, so set it from the file extension. Callers can override it below.
+    response.headers["Content-Type"] = mimetypes.guess_type(real_file_path)[0] or "application/octet-stream"
+    # Without this, browsers may heuristically reuse a stale copy after the file is replaced.
+    response.headers["Cache-Control"] = "no-cache"
     response.headers["X-Accel-Redirect"] = "/protected-stream/" + quote(relative_path.replace(os.sep, "/"))
     if headers:
         for key, value in headers.items():
@@ -1040,8 +1047,8 @@ def do_download_file(book, book_format, client, data, headers):
     else:
         filename = os.path.join(config.get_book_path(), book.path)
         if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
-            # ToDo: improve error handling
             log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
+            abort(404)
 
         if client == "kobo" and book_format == "kepub":
             headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")

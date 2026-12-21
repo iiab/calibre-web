@@ -1404,11 +1404,19 @@ def serve_book(book_id, book_format, anyname):
             except FileNotFoundError:
                 log.error("File Not Found")
                 return "File Not Found"
+        headers = Headers()
+        if not range_header:
+            headers['Accept-Ranges'] = 'bytes'
+        # Lets nginx stream the bytes (range requests included) instead of buffering them in Python.
+        accel_response = get_x_accel_redirect_response(
+            os.path.join(config.get_book_path(), book.path, data.name + "." + book_format), headers)
+        if accel_response is not None:
+            return accel_response
         # enable byte range read of PDF
         response = make_response(
             send_from_directory(os.path.join(config.get_book_path(), book.path), data.name + "." + book_format))
-        if not range_header:
-            response.headers['Accept-Ranges'] = 'bytes'
+        for key, value in headers.items():
+            response.headers[key] = value
         return response
 
 
@@ -1419,7 +1427,7 @@ def serve_book(book_id, book_format, anyname):
 def download_link(book_id, book_format, anyname):
     if "kindle" in request.headers.get('User-Agent', "").lower():
         client = "kindle"
-    elif "Kobo" in request.headers.get('User-Agent', "").lower():
+    elif "kobo" in request.headers.get('User-Agent', "").lower():
         client = "kobo"
     else:
         client = ""
@@ -1849,14 +1857,15 @@ def read_book(book_id, book_format):
                     # return serve_book.__closure__[0].cell_contents(book_id, fileExt, anyname="")
                     flash(_("Video streaming via Google Drive is not implemented yet."), category="error")
                     return redirect(url_for("web.index"))
-                if not constants.X_ACCEL_REDIRECT:
-                    return serve_book.__closure__[0].cell_contents(book_id, fileExt, anyname="")
                 data = calibre_db.get_book_format(book_id, fileExt.upper())
+                folder = os.path.join(config.get_book_path(), book.path)
                 absolute_video_file_path = None
-                if data:
-                    candidate = os.path.join(config.get_book_path(), book.path, data.name + "." + fileExt)
-                    if os.path.isfile(candidate):
-                        absolute_video_file_path = candidate
+                if data and os.path.isdir(folder):
+                    expected_name = (data.name + "." + fileExt).lower()
+                    for file_in_dir in os.listdir(folder):
+                        if file_in_dir.lower() == expected_name:
+                            absolute_video_file_path = os.path.join(folder, file_in_dir)
+                            break
 
                 if not absolute_video_file_path:
                     log.error(f"No {fileExt} file found for book {book_id} in {book.path}")
@@ -1864,13 +1873,11 @@ def read_book(book_id, book_format):
                           category="error")
                     return redirect(url_for("web.index"))
 
-                content_type = mimetypes.guess_type(absolute_video_file_path)[0] or "application/octet-stream"
+                content_type = mimetypes.guess_type(absolute_video_file_path)[0] or f"video/{fileExt}"
                 accel_response = get_x_accel_redirect_response(
                     absolute_video_file_path, {"Content-Type": content_type})
                 if accel_response is None:
-                    log.error(f"Video path {absolute_video_file_path} not under X_ACCEL_ROOT {constants.X_ACCEL_ROOT}")
-                    flash(_("Oops! Video path configuration error."), category="error")
-                    return redirect(url_for("web.index"))
+                    return make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path)))
 
                 return accel_response
         for fileExt in ["cbr", "cbt", "cbz"]:
