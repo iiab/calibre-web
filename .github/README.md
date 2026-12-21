@@ -128,6 +128,8 @@ nohup python3 cps.py &
 - Username: admin
 - Password: changeme
 
+**Note on large downloads:** Calibre-Web sends downloads via `X-Accel-Redirect` by default, so nginx must serve the internal `/protected-stream/` location. Without nginx in front of Calibre-Web (as in this IIAB-less setup), downloads return an empty body. Set `CALIBRE_DISABLE_X_ACCEL_REDIRECT=1` before starting `cps.py` to have Flask serve files instead. The integration tests do this in `.github/workflows/integration-test.yml`.
+
 ## Requirements
 
 - **IIAB**: IIAB Calibre-Web is designed for running on top of an Internet-in-a-Box install
