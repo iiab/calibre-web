@@ -58,7 +58,8 @@ from .tasks.convert import TaskConvert
 from . import logger, config, db, ub, fs
 from . import gdriveutils as gd
 from .constants import (STATIC_DIR as _STATIC_DIR, CACHE_TYPE_THUMBNAILS, THUMBNAIL_TYPE_COVER, THUMBNAIL_TYPE_SERIES,
-                        SUPPORTED_CALIBRE_BINARIES, X_ACCEL_REDIRECT)
+                        SUPPORTED_CALIBRE_BINARIES)
+from . import constants
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .subproc_wrapper import process_wait
 from .services.worker import WorkerThread
@@ -975,27 +976,22 @@ def save_cover(img, book_path):
 
 
 def get_x_accel_redirect_response(file_path, headers=None):
-    """Return an nginx X-Accel-Redirect response for a file in the Calibre library.
+    """Return an nginx X-Accel-Redirect response for a file under constants.X_ACCEL_ROOT.
 
-    nginx serves /protected-stream/<path> from the library root (see
+    nginx serves /protected-stream/<path> from X_ACCEL_ROOT (see
     scripts/calibre-web-nginx.conf), so the file is sent by nginx instead of
     being read by the Python process. This keeps memory use constant when
     downloading large files.
 
-    Active by default. Set CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to return None
-    instead, so callers fall back to Flask's send_from_directory() when nginx
-    (and its matching internal location) is not in front of Calibre-Web.
-
-    Returns None when the file is outside the library root (for example a
-    staged kepubify or calibre-export copy in the temp directory), because
-    nginx's internal alias cannot reach it. Callers then fall back to Flask's
+    Enabled by default. Set CALIBRE_DISABLE_X_ACCEL_REDIRECT=1 to return None.
+    Also returns None when the file is outside X_ACCEL_ROOT (for example a split
+    library directory or a staged copy in the temp directory), because nginx's
+    internal alias cannot reach it. Callers then fall back to Flask's
     send_from_directory().
     """
-    if not X_ACCEL_REDIRECT:
+    if not constants.X_ACCEL_REDIRECT:
         return None
-    library_root = config.get_book_path()
-    if not library_root:
-        return None
+    library_root = constants.X_ACCEL_ROOT
     file_path = os.path.abspath(file_path)
     try:
         relative_path = os.path.relpath(file_path, os.path.abspath(library_root))
@@ -1075,7 +1071,12 @@ def do_download_file(book, book_format, client, data, headers):
                 log.warning('Failed to remove staged download %s: %s', _tmp_path, ex)
             return resp
     file_path = os.path.join(filename, download_name + "." + book_format)
-    response = get_x_accel_redirect_response(file_path, headers)
+    if not os.path.isfile(file_path):
+        log.error('File not found: %s', file_path)
+        abort(404)
+    # Staged copies in the temp directory must be streamed by Flask: they are deleted
+    # after the response, possibly before nginx reads them.
+    response = None if filename == get_temp_dir() else get_x_accel_redirect_response(file_path, headers)
     if response is None:
         response = make_response(send_from_directory(filename, download_name + "." + book_format))
         # ToDo Check headers parameter
