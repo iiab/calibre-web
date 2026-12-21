@@ -39,7 +39,7 @@ from .cw_login import current_user
 from sqlalchemy.sql.expression import true, false, and_, or_, text, func
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
-from werkzeug.security import generate_password_hash
+from werkzeug.security import generate_password_hash, safe_join
 from markupsafe import escape
 from urllib.parse import quote
 
@@ -1015,6 +1015,13 @@ def get_x_accel_redirect_response(file_path, headers=None):
     return response
 
 
+def _can_embed_metadata(book_format):
+    # calibredb cannot write metadata into video or audio files, and exporting them
+    # copies the whole file into the temp dir (RAM on tmpfs), which OOMs on large videos.
+    return config.config_embed_metadata and \
+        book_format.lower() not in constants.EXTENSIONS_VIDEO | constants.EXTENSIONS_AUDIO
+
+
 def do_download_file(book, book_format, client, data, headers):
     book_name = data.name
     download_name = filename = None
@@ -1023,7 +1030,7 @@ def do_download_file(book, book_format, client, data, headers):
         df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
         # log.debug('%s', time.time() - startTime)
         if df:
-            if config.config_embed_metadata and (
+            if _can_embed_metadata(book_format) and (
                  (book_format == "kepub" and config.config_kepubifypath) or
                  (book_format != "kepub" and config.config_binariesdir)):
                 output_path = os.path.join(config.config_calibre_dir, book.path)
@@ -1046,6 +1053,10 @@ def do_download_file(book, book_format, client, data, headers):
             abort(404)
     else:
         filename = os.path.join(config.get_book_path(), book.path)
+        # Reject names such as '../../config/app' before the X-Accel path can accept them
+        if safe_join(filename, book_name + "." + book_format) is None:
+            log.error('Refusing unsafe file name: %s', book_name + "." + book_format)
+            abort(404)
         if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
             log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
             abort(404)
@@ -1056,7 +1067,7 @@ def do_download_file(book, book_format, client, data, headers):
         if book_format == "kepub" and config.config_kepubifypath and config.config_embed_metadata:
             filename, download_name = do_kepubify_metadata_replace(book, os.path.join(filename,
                                                                                       book_name + "." + book_format))
-        elif book_format != "kepub" and config.config_binariesdir and config.config_embed_metadata:
+        elif book_format != "kepub" and config.config_binariesdir and _can_embed_metadata(book_format):
             filename, download_name = do_calibre_export(book.id, book_format)
             if filename is None:
                 log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
