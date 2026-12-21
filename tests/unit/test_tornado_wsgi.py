@@ -1,5 +1,6 @@
 from tornado.simple_httpclient import HTTPStreamClosedError
-from tornado.testing import AsyncHTTPTestCase
+from tornado.tcpclient import TCPClient
+from tornado.testing import AsyncHTTPTestCase, gen_test
 
 from cps.tornado_wsgi import STREAM_WRITE_BATCH_BYTES, MyWSGIContainer
 
@@ -13,6 +14,9 @@ class StreamingWSGITest(AsyncHTTPTestCase):
         path = environ["PATH_INFO"]
         if path == "/exact":
             start_response("200 OK", [("Content-Length", str(self.declared_length))])
+            return self.chunks(self.body)
+        if path == "/unsized":
+            start_response("200 OK", [("Content-Type", "application/octet-stream")])
             return self.chunks(self.body)
         if path == "/short":
             start_response("200 OK", [("Content-Length", str(self.declared_length + 100))])
@@ -32,6 +36,14 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert response.code == 200
         assert response.body == self.body
+
+    @gen_test
+    async def test_unsized_body_to_http10_client_closes_the_connection_after_body(self):
+        stream = await TCPClient().connect("127.0.0.1", self.get_http_port())
+        await stream.write(b"GET /unsized HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+        raw = await stream.read_until_close()
+
+        assert raw.endswith(self.body)
 
     def test_body_shorter_than_declared_length_aborts_the_connection(self):
         with self.assertRaises(HTTPStreamClosedError):

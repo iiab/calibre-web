@@ -65,6 +65,8 @@ class MyWSGIContainer(WSGIContainer):
                 headers.append(("Content-Type", "text/html; charset=UTF-8"))
             if "server" not in header_names:
                 headers.append(("Server", f"TornadoServer/{tornado.version}"))
+            # Without Content-Length an HTTP/1.0 body is delimited only by connection close
+            close_after_body = declared_length is None and request.version == "HTTP/1.0"
 
             start_line = httputil.ResponseStartLine("HTTP/1.1", status_code, reason)
             header_obj = httputil.HTTPHeaders()
@@ -77,6 +79,8 @@ class MyWSGIContainer(WSGIContainer):
             if body_allowed:
                 await self._stream_body(connection, app_response, declared_length)
             connection.finish()
+            if close_after_body:
+                connection.close()
             self._log(status_code, request)
         except StreamClosedError:
             # The client went away; nothing more can be sent on this connection.
