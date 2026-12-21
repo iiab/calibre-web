@@ -47,7 +47,7 @@ try:
     from . import cw_advocate
     from .cw_advocate.exceptions import UnacceptableAddressException
     use_advocate = True
-except ImportError as e:
+except ImportError:
     use_advocate = False
     advocate = requests
     UnacceptableAddressException = MissingSchema = BaseException
@@ -467,7 +467,7 @@ def rename_author_path(first_author, old_author_dir, renamed_author, calibre_pat
                             raise
                     elif os.path.isdir(new_author_path):
                         # shutil.move would nest the old author folder inside the destination.
-                        for source_dir, _, files in os.walk(old_author_path, topdown=False):
+                        for source_dir, _dirnames, files in os.walk(old_author_path, topdown=False):
                             destination_dir = os.path.join(
                                 new_author_path, os.path.relpath(source_dir, old_author_path)
                             )
@@ -904,7 +904,7 @@ def save_cover_from_url(url, book_path):
     except MissingDelegateError as ex:
         log.info(u'File Format Error %s', ex)
         return False, _("Cover Format Error")
-    except UnacceptableAddressException as e:
+    except UnacceptableAddressException:
         log.error("Localhost or local network was accessed for cover upload")
         return False, _("You are not allowed to access localhost or the local network for cover uploads")
 

@@ -25,11 +25,6 @@ from tornado.iostream import StreamClosedError
 from tornado.log import access_log, app_log
 
 from typing import Callable, Any, Dict, Text
-import typing
-
-if typing.TYPE_CHECKING:
-    from typing import Type  # noqa: F401
-    from wsgiref.types import WSGIApplication as WSGIAppType  # noqa: F4
 
 # Small body chunks are coalesced into writes of this size to limit per-chunk overhead
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
@@ -124,7 +119,7 @@ class MyWSGIContainer(WSGIContainer):
     def environ(self, request: httputil.HTTPServerRequest) -> Dict[Text, Any]:
         try:
             environ = WSGIContainer.environ(self, request)
-        except TypeError as e:
+        except TypeError:
             environ = WSGIContainer.environ(request)
         environ['RAW_URI'] = request.path
         self.env = environ

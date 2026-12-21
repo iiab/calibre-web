@@ -49,7 +49,6 @@ from .helper import check_valid_domain, check_email, check_username, \
     send_registration_mail, send_password_reset_mail, create_password_reset_token, check_send_to_ereader, \
     check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password, \
     get_browseable_custom_column, format_custom_column_value, custom_column_page
-from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .pagination import Pagination
 from .redirect import get_redirect_location
 from .cw_babel import get_available_locale
