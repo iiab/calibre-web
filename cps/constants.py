@@ -44,7 +44,7 @@ CACHE_DIRECTORY = os.environ.get(
     'CACHE_DIRECTORY', os.environ.get('CACHE_DIR', DEFAULT_CACHE_DIR)
 )
 
-# 2023-11-15: See scripts/lb-wrapper which uses xklb's 'lb tubeadd ...' to save
+# 2023-11-15: See scripts/lb-wrapper which uses xklb's 'lb database add video ...' to save
 # an initial metadata manifest (prior to downloading videos or media) here:
 XKLB_DB_FILE      = os.environ.get("XKLB_DB_FILE", "/library/calibre-web/xklb-metadata.db")
 
@@ -189,7 +189,7 @@ BookMeta = namedtuple('BookMeta', 'file_path, extension, title, author, cover, d
                                   'series_id, languages, publisher, pubdate, identifiers')
 
 # python build process likes to have x.y.zbw -> b for beta and w a counting number
-STABLE_VERSION =  '0.6.28b'
+STABLE_VERSION =  '0.6.28'
 
 NIGHTLY_VERSION = dict()
 NIGHTLY_VERSION[0] = '$Format:%H$'
