@@ -66,7 +66,7 @@ from .services.worker import WorkerThread
 from .tasks.mail import TaskEmail
 from .tasks.thumbnail import TaskClearCoverThumbnailCache, TaskGenerateCoverThumbnails
 from .tasks.metadata_backup import TaskBackupMetadata
-from .file_helper import get_temp_dir
+from .file_helper import get_temp_dir, get_disk_temp_dir
 from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub, replace_metadata
 from .embed_helper import do_calibre_export
 
@@ -975,68 +975,81 @@ def save_cover(img, book_path):
         return save_cover_from_filestorage(os.path.join(config.get_book_path(), book_path), "cover.jpg", img)
 
 
-def _can_embed_metadata(book_format):
-    # calibredb cannot write metadata into video or audio files, and exporting them
-    # copies the whole file into the temp dir (RAM on tmpfs), which OOMs on large videos.
-    return config.config_embed_metadata and \
-        book_format.lower() not in constants.EXTENSIONS_VIDEO | constants.EXTENSIONS_AUDIO
+def _metadata_edit_dir(source_path):
+    # None means the book is too large to copy for a metadata edit, so it is served as-is
+    size = os.path.getsize(source_path)
+    if size <= constants.METADATA_EXPORT_TMPFS_MAX_BYTES:
+        return get_temp_dir()
+    if size <= constants.METADATA_EXPORT_DISK_MAX_BYTES:
+        return get_disk_temp_dir()
+    log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', source_path, size)
+    return None
 
 
 def do_download_file(book, book_format, client, data, headers):
     book_name = data.name
-    download_name = filename = None
+    download_name = filename = staged_dir = None
     if config.config_use_google_drive:
         # startTime = time.time()
         df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
         # log.debug('%s', time.time() - startTime)
         if df:
-            if _can_embed_metadata(book_format) and (
-                 (book_format == "kepub" and config.config_kepubifypath) or
-                 (book_format != "kepub" and config.config_binariesdir)):
+            output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
+            edit_dir = None
+            if config.config_embed_metadata and (
+                    (book_format == "kepub" and config.config_kepubifypath) or
+                    (book_format != "kepub" and config.config_binariesdir)):
                 output_path = os.path.join(config.config_calibre_dir, book.path)
                 if not os.path.exists(output_path):
                     os.makedirs(output_path)
-                output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
                 gd.downloadFile(book.path, book_name + "." + book_format, output)
+                edit_dir = _metadata_edit_dir(output)
+            if edit_dir:
                 if book_format == "kepub" and config.config_kepubifypath:
-                    filename, download_name = do_kepubify_metadata_replace(book, output)
+                    filename, download_name = do_kepubify_metadata_replace(book, output, edit_dir)
+                    staged_dir = edit_dir
                 elif book_format != "kepub" and config.config_binariesdir:
-                    filename, download_name = do_calibre_export(book.id, book_format)
+                    filename, download_name = do_calibre_export(book.id, book_format, edit_dir)
                     if filename is None:
                         log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
                                     book.id, download_name)
                         filename = os.path.dirname(output)
                         download_name = book_name
+                    else:
+                        staged_dir = edit_dir
             else:
                 return gd.do_gdrive_download(df, headers)
         else:
             abort(404)
     else:
         filename = os.path.join(config.get_book_path(), book.path)
-        if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
-            log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
+        source_path = os.path.join(filename, book_name + "." + book_format)
+        if not os.path.isfile(source_path):
+            log.error('File not found: %s', source_path)
             abort(404)
 
         if client == "kobo" and book_format == "kepub":
             headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
 
-        if book_format == "kepub" and config.config_kepubifypath and config.config_embed_metadata:
-            filename, download_name = do_kepubify_metadata_replace(book, os.path.join(filename,
-                                                                                      book_name + "." + book_format))
-        elif book_format != "kepub" and config.config_binariesdir and _can_embed_metadata(book_format):
-            filename, download_name = do_calibre_export(book.id, book_format)
+        edit_dir = _metadata_edit_dir(source_path) if config.config_embed_metadata else None
+        if book_format == "kepub" and config.config_kepubifypath and edit_dir:
+            filename, download_name = do_kepubify_metadata_replace(book, source_path, edit_dir)
+            staged_dir = edit_dir
+        elif book_format != "kepub" and config.config_binariesdir and edit_dir:
+            filename, download_name = do_calibre_export(book.id, book_format, edit_dir)
             if filename is None:
                 log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
                             book.id, download_name)
                 filename = os.path.join(config.get_book_path(), book.path)
                 download_name = book_name
+            else:
+                staged_dir = edit_dir
         else:
             download_name = book_name
 
-    # Clean up staged copies in the instance temp directory after the response is sent
-    # (kepubify / calibre-export branches) so the temp dir does not grow unbounded.
-    if filename == get_temp_dir():
-        _tmp_path = os.path.join(filename, download_name + "." + book_format)
+    # Clean up staged copies after the response is sent so the temp dirs do not grow unbounded
+    if staged_dir:
+        _tmp_path = os.path.join(staged_dir, download_name + "." + book_format)
         @after_this_request
         def _cleanup_staged_download(resp):
             try:
@@ -1057,7 +1070,7 @@ def do_download_file(book, book_format, client, data, headers):
     return response
 
 
-def do_kepubify_metadata_replace(book, file_path):
+def do_kepubify_metadata_replace(book, file_path, tmp_dir=None):
     custom_columns = (calibre_db.session.query(db.CustomColumns)
                       .filter(db.CustomColumns.mark_for_delete == 0)
                       .filter(db.CustomColumns.datatype.notin_(db.cc_exceptions))
@@ -1066,7 +1079,7 @@ def do_kepubify_metadata_replace(book, file_path):
     tree, cf_name = get_content_opf(file_path)
     package = create_new_metadata_backup(book, custom_columns, current_user.locale, _("Cover"), lang_type=2)
     content = replace_metadata(tree, package)
-    tmp_dir = get_temp_dir()
+    tmp_dir = tmp_dir or get_temp_dir()
     temp_file_name = str(uuid4())
     # open zipfile and replace metadata block in content.opf
     updateEpub(file_path, os.path.join(tmp_dir, temp_file_name + ".kepub"), cf_name, content)

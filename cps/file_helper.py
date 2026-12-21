@@ -55,6 +55,15 @@ def get_temp_dir():
     return tmp_dir
 
 
+def get_disk_temp_dir():
+    # Disk-backed alternative to get_temp_dir() for copies too large for tmpfs
+    from . import constants
+    tmp_dir = os.path.join(constants.CONFIG_DIR, "metadata_export_tmp")
+    if not os.path.isdir(tmp_dir):
+        os.makedirs(tmp_dir)
+    return tmp_dir
+
+
 def del_temp_dir():
     tmp_dir = get_temp_dir()
     shutil.rmtree(tmp_dir)

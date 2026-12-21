@@ -55,10 +55,10 @@ def run_calibredb(command, quotes, env, newlines=True):
         time.sleep(CALIBREDB_LOCK_RETRY_DELAY)
 
 
-def do_calibre_export(book_id, book_format):
+def do_calibre_export(book_id, book_format, tmp_dir=None):
     try:
         quotes = [5, 7]
-        tmp_dir = get_temp_dir()
+        tmp_dir = tmp_dir or get_temp_dir()
         calibredb_binarypath = get_calibre_binarypath("calibredb")
         temp_file_name = str(uuid4())
         my_env = os.environ.copy()
