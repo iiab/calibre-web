@@ -61,7 +61,8 @@ def get_part1_or_part3(code):
 @cache
 def _language_names_for_table(table_key):
     merged = dict(_LANGUAGE_NAMES[table_key])
-    taken = {strip_whitespaces(name).lower() for name in merged.values()}
+    taken = {strip_whitespaces(part).lower() for name in merged.values() for part in name.split(",")}
+    taken |= {strip_whitespaces(name).lower() for name in merged.values()}
     for code, name in _FALLBACK_LANGUAGE_NAMES.items():
         if code in merged:
             continue

@@ -79,6 +79,26 @@ def test_fallback_name_colliding_with_translation_keeps_its_own_code():
 
 
 @pytest.mark.parametrize("locale_key", sorted(isoLanguages._LANGUAGE_NAMES))
+def test_fallback_only_name_parts_are_unique_per_locale(locale_key):
+    """Saving splits the edit-form value on commas, so each comma-separated part of a fallback-only name must be unique."""
+    names = isoLanguages.get_language_names(Locale.parse(locale_key))
+    part_counts = Counter(
+        strip_whitespaces(part).lower() for name in names.values() for part in name.split(",")
+    )
+    for code in isoLanguages._FALLBACK_LANGUAGE_NAMES:
+        if code in isoLanguages._LANGUAGE_NAMES[locale_key]:
+            continue
+        parts = (strip_whitespaces(part).lower() for part in names[code].split(","))
+        assert all(part_counts[part] == 1 for part in parts), code
+
+
+def test_fallback_name_matching_comma_separated_part_is_disambiguated():
+    """A fallback name equal to one part of a comma-separated translation must not be added as-is."""
+    assert isoLanguages.get_language_name(Locale.parse("pt"), "aso") == "Dano (aso)"
+    assert isoLanguages.get_language_code_from_name(Locale.parse("pt"), ["Norueguês", " Dano"]) == ["nor"]
+
+
+@pytest.mark.parametrize("locale_key", sorted(isoLanguages._LANGUAGE_NAMES))
 def test_fallback_names_are_unique_per_locale(locale_key):
     """A fallback-only code must not share its display name with any other code, or saving re-codes books."""
     names = isoLanguages.get_language_names(Locale.parse(locale_key))
