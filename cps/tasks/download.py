@@ -26,6 +26,13 @@ def find_downloaded_video(book_path):
                  if name.lower().endswith(VIDEO_EXTENSIONS)), None)
 
 
+def format_duration(seconds):
+    """Seconds as HH:MM:SS, with the hours counted past 24."""
+    minutes, seconds = divmod(int(float(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 class TaskDownload(CalibreTask):
     def __init__(self, task_message, media_url, current_user_name, shelf_id, duration, live_status):
         super(TaskDownload, self).__init__(task_message)
@@ -34,7 +41,7 @@ class TaskDownload(CalibreTask):
         self.media_url_link = url_link(media_url)
         self.current_user_name = current_user_name
         self.shelf_id = shelf_id
-        self.duration = datetime.utcfromtimestamp(int(duration)).strftime("%H:%M:%S") if duration else "unknown"
+        self.duration = format_duration(duration) if duration else "unknown"
         self.live_status = live_status
         self.start_time = self.end_time = datetime.now(timezone.utc)
         self.stat = STAT_WAITING
