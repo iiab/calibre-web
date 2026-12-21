@@ -3,7 +3,7 @@ run-name: Integration tests
 on: [push, pull_request]
 jobs:
   integration-test-chrome:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
@@ -14,7 +14,7 @@ jobs:
       - name: Execute Integration Tests for Chrome
         run: pytest -s --splinter-webdriver chrome --splinter-headless
   integration-test-firefox:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
