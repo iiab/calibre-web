@@ -65,8 +65,16 @@ def get_disk_temp_dir():
 
 
 def del_temp_dir():
-    tmp_dir = get_temp_dir()
-    shutil.rmtree(tmp_dir)
+    from . import constants
+    temp_dirs = (
+        get_temp_dir(),
+        os.path.join(constants.CONFIG_DIR, "metadata_export_tmp"),
+    )
+    for tmp_dir in temp_dirs:
+        try:
+            shutil.rmtree(tmp_dir)
+        except FileNotFoundError:
+            pass
 
 
 def validate_mime_type(file_buffer, allowed_extensions):

@@ -56,11 +56,13 @@ def run_calibredb(command, quotes, env, newlines=True):
 
 
 def do_calibre_export(book_id, book_format, tmp_dir=None):
+    output_path = None
     try:
         quotes = [5, 7]
         tmp_dir = tmp_dir or get_temp_dir()
         calibredb_binarypath = get_calibre_binarypath("calibredb")
         temp_file_name = str(uuid4())
+        output_path = os.path.join(tmp_dir, temp_file_name + "." + book_format)
         my_env = os.environ.copy()
         if config.config_calibre_split:
             my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
@@ -71,6 +73,7 @@ def do_calibre_export(book_id, book_format, tmp_dir=None):
                        str(book_id)]
         returncode, _, err = run_calibredb(opf_command, quotes, my_env)
         if returncode != 0:
+            _remove_partial_export(output_path)
             if isinstance(err, str):
                 error_message = err.strip()
             elif err is not None:
@@ -82,6 +85,7 @@ def do_calibre_export(book_id, book_format, tmp_dir=None):
             log.error('Metadata embedder encountered an error: %s', error_message)
             return None, error_message
         if err:
+            _remove_partial_export(output_path)
             if isinstance(err, str):
                 error_message = err.strip()
             else:
@@ -90,8 +94,19 @@ def do_calibre_export(book_id, book_format, tmp_dir=None):
             return None, error_message
         return tmp_dir, temp_file_name
     except OSError as ex:
+        if output_path:
+            _remove_partial_export(output_path)
         log.error_or_exception(ex)
         return None, str(ex)
+
+
+def _remove_partial_export(output_path):
+    try:
+        os.remove(output_path)
+    except FileNotFoundError:
+        pass
+    except OSError as ex:
+        log.warning("Failed to remove partial metadata export %s: %s", output_path, ex)
 
 
 def get_calibre_binarypath(binary):

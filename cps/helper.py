@@ -977,11 +977,23 @@ def save_cover(img, book_path):
 
 def _metadata_edit_dir(source_path):
     # None means the book is too large to copy for a metadata edit, so it is served as-is
-    size = os.path.getsize(source_path)
+    try:
+        size = os.path.getsize(source_path)
+    except OSError as ex:
+        log.warning('Unable to determine book size for metadata edit: %s', ex)
+        return None
     if size <= constants.METADATA_EXPORT_TMPFS_MAX_BYTES:
-        return get_temp_dir()
+        try:
+            return get_temp_dir()
+        except OSError as ex:
+            log.warning('Unable to create metadata temp directory: %s', ex)
+            return None
     if size <= constants.METADATA_EXPORT_DISK_MAX_BYTES:
-        return get_disk_temp_dir()
+        try:
+            return get_disk_temp_dir()
+        except OSError as ex:
+            log.warning('Unable to create disk metadata temp directory: %s', ex)
+            return None
     log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', source_path, size)
     return None
 
@@ -996,13 +1008,22 @@ def do_download_file(book, book_format, client, data, headers):
         if df:
             output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
             edit_dir = None
+            downloaded_output = False
             if config.config_embed_metadata and (
                     (book_format == "kepub" and config.config_kepubifypath) or
                     (book_format != "kepub" and config.config_binariesdir)):
+                remote_size = df.metadata.get('fileSize')
+                try:
+                    remote_size = int(remote_size)
+                except (TypeError, ValueError):
+                    remote_size = None
+                if remote_size is not None and remote_size > constants.METADATA_EXPORT_DISK_MAX_BYTES:
+                    return gd.do_gdrive_download(df, headers)
                 output_path = os.path.join(config.config_calibre_dir, book.path)
                 if not os.path.exists(output_path):
                     os.makedirs(output_path)
                 gd.downloadFile(book.path, book_name + "." + book_format, output)
+                downloaded_output = True
                 edit_dir = _metadata_edit_dir(output)
             if edit_dir:
                 if book_format == "kepub" and config.config_kepubifypath:
@@ -1017,6 +1038,9 @@ def do_download_file(book, book_format, client, data, headers):
                         download_name = book_name
                     else:
                         staged_dir = edit_dir
+            elif downloaded_output:
+                filename = os.path.dirname(output)
+                download_name = book_name
             else:
                 return gd.do_gdrive_download(df, headers)
         else:
@@ -1082,7 +1106,17 @@ def do_kepubify_metadata_replace(book, file_path, tmp_dir=None):
     tmp_dir = tmp_dir or get_temp_dir()
     temp_file_name = str(uuid4())
     # open zipfile and replace metadata block in content.opf
-    updateEpub(file_path, os.path.join(tmp_dir, temp_file_name + ".kepub"), cf_name, content)
+    output_path = os.path.join(tmp_dir, temp_file_name + ".kepub")
+    try:
+        updateEpub(file_path, output_path, cf_name, content)
+    except Exception:
+        try:
+            os.remove(output_path)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            log.warning('Failed to remove partial metadata export %s: %s', output_path, ex)
+        raise
     return tmp_dir, temp_file_name
 
 
