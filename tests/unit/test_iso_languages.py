@@ -1,9 +1,12 @@
 """Unit tests for ISO 639 display-name lookups."""
 
+from collections import Counter
+
 import pytest
 from babel import Locale
 
 from cps import isoLanguages
+from cps.string_helper import strip_whitespaces
 
 EN = Locale.parse("en")
 FR = Locale.parse("fr")
@@ -67,6 +70,25 @@ def test_unknown_code_still_returns_unknown():
 def test_translated_name_wins_over_english_fallback_collision(locale, name, expected_code):
     """A prefilled localized name must resolve to its own code, not a fallback-only code."""
     assert isoLanguages.get_language_code_from_name(Locale.parse(locale), [name]) == [expected_code]
+
+
+def test_fallback_name_colliding_with_translation_keeps_its_own_code():
+    """An English fallback name reused by another code must not resolve to the translated code."""
+    assert isoLanguages.get_language_code_from_name(Locale.parse("fr"), ["Mongol"]) == ["mon"]
+    assert isoLanguages.get_language_name(Locale.parse("fr"), "mgt") != "Mongol"
+
+
+@pytest.mark.parametrize("locale_key", sorted(isoLanguages._LANGUAGE_NAMES))
+def test_fallback_names_are_unique_per_locale(locale_key):
+    """A fallback-only code must not share its display name with any other code, or saving re-codes books."""
+    names = isoLanguages.get_language_names(Locale.parse(locale_key))
+    counts = Counter(strip_whitespaces(name).lower() for name in names.values())
+    fallback_only = [
+        code
+        for code in isoLanguages._FALLBACK_LANGUAGE_NAMES
+        if code in names and code not in isoLanguages._LANGUAGE_NAMES[locale_key]
+    ]
+    assert [code for code in fallback_only if counts[strip_whitespaces(names[code]).lower()] > 1] == []
 
 
 def test_typeahead_keeps_translated_names_ahead_of_fallback():
