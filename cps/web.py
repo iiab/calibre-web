@@ -48,8 +48,7 @@ from .helper import check_valid_domain, check_email, check_username, \
     get_book_cover, get_series_cover_thumbnail, get_download_link, send_mail, generate_random_password, \
     send_registration_mail, send_password_reset_mail, create_password_reset_token, check_send_to_ereader, \
     check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password, \
-    get_browseable_custom_column, format_custom_column_value, custom_column_page, \
-    get_x_accel_redirect_response
+    get_browseable_custom_column, format_custom_column_value, custom_column_page
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .pagination import Pagination
 from .redirect import get_redirect_location
@@ -1407,11 +1406,6 @@ def serve_book(book_id, book_format, anyname):
         headers = Headers()
         if not range_header:
             headers['Accept-Ranges'] = 'bytes'
-        # Lets nginx stream the bytes (range requests included) instead of buffering them in Python.
-        accel_response = get_x_accel_redirect_response(
-            os.path.join(config.get_book_path(), book.path, data.name + "." + book_format), headers)
-        if accel_response is not None:
-            return accel_response
         # enable byte range read of PDF
         response = make_response(
             send_from_directory(os.path.join(config.get_book_path(), book.path), data.name + "." + book_format))
@@ -1874,12 +1868,8 @@ def read_book(book_id, book_format):
                     return redirect(url_for("web.index"))
 
                 content_type = mimetypes.guess_type(absolute_video_file_path)[0] or f"video/{fileExt}"
-                accel_response = get_x_accel_redirect_response(
-                    absolute_video_file_path, {"Content-Type": content_type})
-                if accel_response is None:
-                    return make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path)))
-
-                return accel_response
+                return make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path),
+                                                         mimetype=content_type))
         for fileExt in ["cbr", "cbt", "cbz"]:
             if book_format.lower() == fileExt:
                 all_name = str(book_id)

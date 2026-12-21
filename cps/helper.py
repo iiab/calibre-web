@@ -39,7 +39,7 @@ from .cw_login import current_user
 from sqlalchemy.sql.expression import true, false, and_, or_, text, func
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
-from werkzeug.security import generate_password_hash, safe_join
+from werkzeug.security import generate_password_hash
 from markupsafe import escape
 from urllib.parse import quote
 
@@ -69,7 +69,6 @@ from .tasks.metadata_backup import TaskBackupMetadata
 from .file_helper import get_temp_dir
 from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub, replace_metadata
 from .embed_helper import do_calibre_export
-from .x_accel import x_accel_path
 
 log = logger.create()
 from .imagemagick import Image, MissingDelegateError, BlobError, use_IM, import_error as im_import_error
@@ -976,38 +975,6 @@ def save_cover(img, book_path):
         return save_cover_from_filestorage(os.path.join(config.get_book_path(), book_path), "cover.jpg", img)
 
 
-def get_x_accel_redirect_response(file_path, headers=None):
-    """Return an nginx X-Accel-Redirect response for a file under config_calibre_dir.
-
-    nginx serves /protected-stream/<path> from the library directory (see
-    roles/calibre-web/templates/calibre-web-nginx.conf.j2), so the file is sent by
-    nginx instead of being read by the Python process. This keeps memory use
-    constant when downloading large files.
-
-    Returns None when CALIBRE_DISABLE_X_ACCEL_REDIRECT is set, or when the file
-    is outside the library directory after resolving symlinks (for example a
-    staged copy in the temp directory), because nginx's internal alias cannot
-    reach it. Callers then fall back to Flask's send_from_directory().
-    """
-    if not constants.X_ACCEL_REDIRECT:
-        return None
-    uri = x_accel_path(file_path, config.config_calibre_dir)
-    if uri is None:
-        log.warning('Not serving %s via X-Accel-Redirect: outside library %s', file_path, config.config_calibre_dir)
-        return None
-    response = make_response("")
-    # Tornado labels responses without a Content-Type as text/html, and nginx keeps the
-    # upstream type, so set it from the file extension. Callers can override it below.
-    response.headers["Content-Type"] = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
-    # Without this, browsers may heuristically reuse a stale copy after the file is replaced.
-    response.headers["Cache-Control"] = "no-cache"
-    response.headers["X-Accel-Redirect"] = uri
-    if headers:
-        for key, value in headers.items():
-            response.headers[key] = value
-    return response
-
-
 def _can_embed_metadata(book_format):
     # calibredb cannot write metadata into video or audio files, and exporting them
     # copies the whole file into the temp dir (RAM on tmpfs), which OOMs on large videos.
@@ -1046,10 +1013,6 @@ def do_download_file(book, book_format, client, data, headers):
             abort(404)
     else:
         filename = os.path.join(config.get_book_path(), book.path)
-        # Reject names such as '../../config/app' before the X-Accel path can accept them
-        if safe_join(filename, book_name + "." + book_format) is None:
-            log.error('Refusing unsafe file name: %s', book_name + "." + book_format)
-            abort(404)
         if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
             log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
             abort(404)
@@ -1085,14 +1048,10 @@ def do_download_file(book, book_format, client, data, headers):
     if not os.path.isfile(file_path):
         log.error('File not found: %s', file_path)
         abort(404)
-    # Staged copies in the temp directory must be streamed by Flask: they are deleted
-    # after the response, possibly before nginx reads them.
-    response = None if filename == get_temp_dir() else get_x_accel_redirect_response(file_path, headers)
-    if response is None:
-        response = make_response(send_from_directory(filename, download_name + "." + book_format))
-        # ToDo Check headers parameter
-        for element in headers:
-            response.headers[element[0]] = element[1]
+    response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    # ToDo Check headers parameter
+    for element in headers:
+        response.headers[element[0]] = element[1]
     log.info('Downloading file: \'%s\' by %s - %s', format(os.path.join(filename, book_name + "." + book_format)),
              current_user.name, request.headers.get('X-Forwarded-For', request.remote_addr))
     return response

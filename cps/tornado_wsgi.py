@@ -24,7 +24,7 @@ from tornado.ioloop import IOLoop
 from tornado.iostream import StreamClosedError
 from tornado.log import access_log, app_log
 
-from typing import List, Tuple, Optional, Callable, Any, Dict, Text
+from typing import Callable, Any, Dict, Text
 import typing
 
 if typing.TYPE_CHECKING:

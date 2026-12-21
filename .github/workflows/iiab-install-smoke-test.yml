@@ -4,10 +4,6 @@ on: [push, pull_request, workflow_dispatch]
 
 jobs:
   test-install:
-    env:
-      # The smoke test hits Calibre-Web on :8083 directly, bypassing nginx, so use
-      # Flask to serve files instead of X-Accel-Redirect (which would return an empty body).
-      CALIBRE_DISABLE_X_ACCEL_REDIRECT: "1"
     steps:
       - name: Check out merged Calibre-Web revision
         uses: actions/checkout@v6
