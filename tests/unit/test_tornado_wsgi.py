@@ -1,5 +1,6 @@
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 from tornado import gen
@@ -55,9 +56,33 @@ class StreamingWSGITest(AsyncHTTPTestCase):
             start_response("200 OK", [("Content-Length", "4")])
             return iter([b"fast"])
         if path == "/write":
-            write = start_response("200 OK", [("Content-Length", "8")])
-            write(b"HEAD")
-            return iter([b"BODY"])
+            write = start_response("200 OK", [("Content-Length", "18")])
+            def write_body():
+                yield b"HEAD"
+                write(b"MIDDLE")
+                yield b"BODY"
+                write(b"TAIL")
+            return write_body()
+        if path == "/streaming":
+            start_response(
+                "200 OK",
+                [("Content-Type", "text/plain"), ("Content-Length", "11")],
+            )
+            def streaming_body():
+                yield b"first"
+                self.stream_continue.wait()
+                yield b"second"
+            return streaming_body()
+        if path == "/multithread":
+            body = b"true" if environ["wsgi.multithread"] else b"false"
+            start_response("200 OK", [("Content-Length", str(len(body)))])
+            return iter([body])
+        if path == "/lazy-head":
+            def lazy_head_body():
+                self.body_started.set()
+                start_response("200 OK", [("Content-Length", "5")])
+                yield from ()
+            return lazy_head_body()
         if path == "/blocked":
             start_response("200 OK", [("Content-Length", "5")])
             def blocked_body():
@@ -98,7 +123,11 @@ class StreamingWSGITest(AsyncHTTPTestCase):
         await stream.write(b"GET /unsized HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
         raw = await stream.read_until_close()
 
-        assert raw.endswith(self.body)
+        headers, body = raw.split(b"\r\n\r\n", 1)
+        header_lines = [line.lower() for line in headers.split(b"\r\n")]
+        assert body == self.body
+        assert b"connection: close" in header_lines
+        assert b"connection: keep-alive" not in header_lines
 
     def test_body_shorter_than_declared_length_aborts_the_connection(self):
         with self.assertRaises(HTTPStreamClosedError):
@@ -115,10 +144,38 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert fetched.body == b"/context/context"
 
-    def test_write_callable_data_precedes_the_body(self):
+    def test_write_callable_data_preserves_iteration_order(self):
         response = self.fetch("/write")
 
-        assert response.body == b"HEADBODY"
+        assert response.body == b"HEADMIDDLEBODYTAIL"
+
+    @gen_test
+    async def test_headers_are_sent_before_next_body_chunk_is_pulled(self):
+        stream = await TCPClient().connect("127.0.0.1", self.get_http_port())
+        await stream.write(
+            b"GET /streaming HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        try:
+            response = await gen.with_timeout(
+                self.io_loop.time() + 1,
+                stream.read_until(b"\r\n\r\n"),
+            )
+        finally:
+            self.stream_continue.set()
+
+        assert response.startswith(b"HTTP/1.1 200 OK")
+        assert await stream.read_bytes(11) == b"firstsecond"
+
+    def test_environ_reports_multithreaded_worker(self):
+        response = self.fetch("/multithread")
+
+        assert response.body == b"true"
+
+    def test_head_does_not_pull_a_lazy_response_body(self):
+        response = self.fetch("/lazy-head", method="HEAD", raise_error=False)
+
+        assert response.code == 500
+        assert not self.body_started.is_set()
 
     @gen_test
     async def test_headers_are_sent_before_first_body_chunk_is_pulled(self):
@@ -180,3 +237,22 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert fast.body == b"fast"
         assert slow_response.body == b"slow"
+
+
+class CustomExecutorStreamingWSGITest(AsyncHTTPTestCase):
+    def get_app(self):
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wsgi-custom")
+        self.addCleanup(self.executor.shutdown, wait=True)
+
+        def wsgi_app(environ, start_response):
+            body = threading.current_thread().name.encode()
+            start_response("200 OK", [("Content-Length", str(len(body)))])
+            return iter([body])
+
+        return MyWSGIContainer(wsgi_app, executor=self.executor)
+
+    def test_app_runs_on_configured_executor(self):
+        response = self.fetch("/")
+
+        assert response.code == 200
+        assert response.body.decode().startswith("wsgi-custom")

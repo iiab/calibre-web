@@ -18,6 +18,7 @@ from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY, Upload
 
 # Body bytes are pulled from the app and written to the socket in batches of this size
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
+WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 1
 
 
 def _pull_body(
@@ -51,6 +52,14 @@ def _pull_body(
 
 class MyWSGIContainer(WSGIContainer):
 
+    def __init__(self, wsgi_application, executor=None):
+        super().__init__(wsgi_application, executor=executor)
+        if executor is None:
+            # Use asyncio's default ThreadPoolExecutor instead of the base
+            # class's synchronous DummyExecutor so requests do not block the
+            # IOLoop and wsgi.multithread reflects the worker-thread model.
+            self.executor = None
+
     def __call__(self, request: httputil.HTTPServerRequest) -> None:
         IOLoop.current().spawn_callback(self.stream_response, request)
 
@@ -65,7 +74,7 @@ class MyWSGIContainer(WSGIContainer):
 
         async def run(func: Callable[..., Any], *args: Any) -> Any:
             # Each step is a short job in a worker thread; the event loop writes to the socket between steps
-            return await loop.run_in_executor(None, context.run, func, *args)
+            return await loop.run_in_executor(self.executor, context.run, func, *args)
 
         wsgi_state: dict[str, Any] = {}
         written_chunks: list[bytes] = []
@@ -105,8 +114,9 @@ class MyWSGIContainer(WSGIContainer):
             first_data = b""
             body_ended = False
 
-            # PEP 3333 allows start_response to be called lazily from the first body chunk.
-            if "status" not in wsgi_state:
+            # PEP 3333 allows start_response to be called lazily from the first
+            # body chunk, but a HEAD response must not pull the body to find it.
+            if "status" not in wsgi_state and request.method != "HEAD":
                 first_data, body_ended = await run(
                     _pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES, wsgi_state
                 )
@@ -128,6 +138,12 @@ class MyWSGIContainer(WSGIContainer):
             # Without Content-Length an HTTP/1.0 body is delimited only by connection close
             body_allowed = status_code not in (204, 304) and status_code >= 200 and request.method != "HEAD"
             close_after_body = body_allowed and declared_length is None and request.version == "HTTP/1.0"
+            if close_after_body:
+                # Tornado advertises Keep-Alive for HTTP/1.0 keep-alive requests, but
+                # the connection must close to delimit this unsized body.
+                request.headers["Connection"] = "close"
+                headers = [(key, value) for (key, value) in headers if key.lower() != "connection"]
+                headers.append(("Connection", "close"))
 
             start_line = httputil.ResponseStartLine("HTTP/1.1", status_code, reason)
             header_obj = httputil.HTTPHeaders()
@@ -167,7 +183,12 @@ class MyWSGIContainer(WSGIContainer):
         finally:
             if hasattr(app_response, "close"):
                 try:
-                    await run(app_response.close)
+                    await asyncio.wait_for(
+                        run(app_response.close),
+                        WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    app_log.warning("Timed out waiting for WSGI response to close for %s", request.uri)
                 except Exception:
                     app_log.exception("Error closing WSGI response for %s", request.uri)
             if status_code is not None:
