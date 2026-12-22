@@ -93,3 +93,21 @@ def test_large_google_drive_book_is_streamed_without_local_copy(tmp_path, monkey
     result = helper.do_download_file(book, "kepub", None, data, {})
 
     assert result is streamed
+
+
+def test_staged_copy_is_removed_when_the_response_body_is_closed(tmp_path):
+    from functools import partial
+    from flask import Flask, make_response, send_from_directory
+    from werkzeug.wsgi import ClosingIterator
+
+    staged = tmp_path / "staged.epub"
+    staged.write_bytes(b"book bytes")
+    app = Flask(__name__)
+    with app.test_request_context():
+        response = make_response(send_from_directory(str(tmp_path), "staged.epub"))
+        response.response = ClosingIterator(response.response, [partial(helper._remove_staged_files, [str(staged)])])
+        body = b"".join(response.response)
+        response.close()
+
+    assert body == b"book bytes"
+    assert not staged.exists()

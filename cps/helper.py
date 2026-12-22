@@ -40,6 +40,8 @@ from sqlalchemy.sql.expression import true, false, and_, or_, text, func
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash
+from werkzeug.wsgi import ClosingIterator
+from functools import partial
 from markupsafe import escape
 from urllib.parse import quote
 
@@ -1014,6 +1016,14 @@ def _apply_metadata_edit(book, book_format, source_path, edit_dir):
     return do_calibre_export(book.id, book_format, edit_dir)
 
 
+def _remove_staged_files(paths):
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove staged download %s: %s', path, ex)
+
+
 def _no_proxy_buffering(response):
     # Stop reverse proxies such as nginx from copying the whole body into their own temp files
     response.headers["X-Accel-Buffering"] = "no"
@@ -1038,8 +1048,12 @@ def do_download_file(book, book_format, client, data, headers):
         output_path = os.path.join(config.config_calibre_dir, book.path)
         os.makedirs(output_path, exist_ok=True)
         source_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
-        gd.downloadFile(book.path, book_name + "." + book_format, source_path)
         staged_paths.append(source_path)
+        try:
+            gd.downloadFile(book.path, book_name + "." + book_format, source_path)
+        except BaseException:
+            _remove_staged_files(staged_paths)
+            raise
         source_dir = output_path
     else:
         source_dir = os.path.join(config.get_book_path(), book.path)
@@ -1055,27 +1069,15 @@ def do_download_file(book, book_format, client, data, headers):
             filename, download_name = edited_dir, edited_name
             staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
 
-    staged_downloads_cleaned = False
-
-    def _cleanup_staged_downloads():
-        nonlocal staged_downloads_cleaned
-        if staged_downloads_cleaned:
-            return
-        staged_downloads_cleaned = True
-        for path in staged_paths:
-            try:
-                os.remove(path)
-            except OSError as ex:
-                log.warning('Failed to remove staged download %s: %s', path, ex)
-
     file_path = os.path.join(filename, download_name + "." + book_format)
     if not os.path.isfile(file_path):
         log.error('File not found: %s', file_path)
-        _cleanup_staged_downloads()
+        _remove_staged_files(staged_paths)
         abort(404)
     response = make_response(send_from_directory(filename, download_name + "." + book_format))
     if staged_paths:
-        response.call_on_close(_cleanup_staged_downloads)
+        # Flask passes file bodies through untouched, so wrap the body itself: its close() runs after the transfer
+        response.response = ClosingIterator(response.response, [partial(_remove_staged_files, staged_paths)])
     # ToDo Check headers parameter
     for element in headers:
         response.headers[element[0]] = element[1]
