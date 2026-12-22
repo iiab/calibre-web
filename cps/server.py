@@ -247,10 +247,10 @@ class WebServer(object):
             import asyncio
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         try:
-            # Reject oversized request bodies before Tornado buffers them in memory.
+            # Matches the upload limit of IIAB's nginx; Tornado holds a whole upload in RAM up to this size.
             http_server = HTTPServer(MyWSGIContainer(self.app),
-                                     max_buffer_size=1024 * 1024 * 1024,
-                                     max_body_size=1024 * 1024 * 1024,
+                                     max_buffer_size=constants.UPLOAD_MAX_BYTES,
+                                     max_body_size=constants.UPLOAD_MAX_BYTES,
                                      ssl_options=self.ssl_args)
 
             unix_socket_file = os.environ.get("CALIBRE_UNIX_SOCKET")
