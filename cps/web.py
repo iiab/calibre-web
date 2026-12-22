@@ -1871,8 +1871,11 @@ def read_book(book_id, book_format):
                     return redirect(url_for("web.index"))
 
                 content_type = mimetypes.guess_type(absolute_video_file_path)[0] or f"video/{fileExt}"
-                return make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path),
-                                                         mimetype=content_type))
+                response = make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path),
+                                                             mimetype=content_type))
+                # Stop nginx from buffering the whole video into its own temp files while it plays
+                response.headers["X-Accel-Buffering"] = "no"
+                return response
         for fileExt in ["cbr", "cbt", "cbz"]:
             if book_format.lower() == fileExt:
                 all_name = str(book_id)

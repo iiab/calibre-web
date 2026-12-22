@@ -64,6 +64,7 @@ def do_calibre_export(book_id, book_format, tmp_dir=None):
         temp_file_name = str(uuid4())
         output_path = os.path.join(tmp_dir, temp_file_name + "." + book_format)
         my_env = os.environ.copy()
+        my_env['CALIBRE_TEMP_DIR'] = tmp_dir
         if config.config_calibre_split:
             my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
         library_path = config.get_book_path()

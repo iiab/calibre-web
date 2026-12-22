@@ -22,6 +22,7 @@ import shutil
 import zipfile
 import mimetypes
 import hashlib
+import time
 from io import BytesIO
 
 from . import logger
@@ -44,37 +45,58 @@ def get_mimetype(ext):
     return mimes.get(ext, mimetypes.types_map[ext])
 
 
-def get_temp_dir():
-    base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
+def _instance_key():
     from . import config
     instance_value = "{}|{}".format(config.config_calibre_dir or "", config.config_port or "")
-    instance_key = hashlib.md5(instance_value.encode('utf-8')).hexdigest()  # nosec
-    tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(instance_key[:12]))
+    return hashlib.md5(instance_value.encode('utf-8')).hexdigest()[:12]  # nosec
+
+
+def get_temp_dir():
+    base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
+    tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(_instance_key()))
     if not os.path.isdir(tmp_dir):
         os.makedirs(tmp_dir)
     return tmp_dir
+
+
+def _disk_export_dir():
+    # Disk-backed location for copies too large for tmpfs: TMPDIR if set, else the settings file's directory
+    from . import cli_param
+    base = os.environ.get("TMPDIR")
+    if not base and cli_param.settings_path:
+        base = os.path.dirname(os.path.abspath(cli_param.settings_path))
+    if not base:
+        return get_temp_dir()
+    return os.path.join(base, "calibre_web_metadata_export", "instance_{}".format(_instance_key()))
 
 
 def get_disk_temp_dir():
-    # Disk-backed alternative to get_temp_dir() for copies too large for tmpfs
-    from . import constants
-    tmp_dir = os.path.join(constants.CONFIG_DIR, "metadata_export_tmp")
+    tmp_dir = _disk_export_dir()
     if not os.path.isdir(tmp_dir):
         os.makedirs(tmp_dir)
     return tmp_dir
 
 
+# Exports younger than this may still be in use by a running download
+DISK_EXPORT_MAX_AGE_SECONDS = 60 * 60
+
+
 def del_temp_dir():
-    from . import constants
-    temp_dirs = (
-        get_temp_dir(),
-        os.path.join(constants.CONFIG_DIR, "metadata_export_tmp"),
-    )
-    for tmp_dir in temp_dirs:
+    try:
+        shutil.rmtree(get_temp_dir())
+    except OSError as ex:
+        log.warning('Failed to remove temp dir: %s', ex)
+    disk_dir = _disk_export_dir()
+    if disk_dir == get_temp_dir() or not os.path.isdir(disk_dir):
+        return
+    cutoff = time.time() - DISK_EXPORT_MAX_AGE_SECONDS
+    for name in os.listdir(disk_dir):
+        path = os.path.join(disk_dir, name)
         try:
-            shutil.rmtree(tmp_dir)
-        except FileNotFoundError:
-            pass
+            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove export %s: %s', path, ex)
 
 
 def validate_mime_type(file_buffer, allowed_extensions):

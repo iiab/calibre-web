@@ -975,111 +975,86 @@ def save_cover(img, book_path):
         return save_cover_from_filestorage(os.path.join(config.get_book_path(), book_path), "cover.jpg", img)
 
 
-def _metadata_edit_dir(source_path):
-    # None means the book is too large to copy for a metadata edit, so it is served as-is
-    try:
-        size = os.path.getsize(source_path)
-    except OSError as ex:
-        log.warning('Unable to determine book size for metadata edit: %s', ex)
+def _metadata_edit_dir(book_format, size):
+    # None means no metadata edit: calibredb cannot write audio/video, and books too large to copy are served as-is
+    if book_format.lower() in constants.EXTENSIONS_VIDEO | constants.EXTENSIONS_AUDIO:
         return None
     if size <= constants.METADATA_EXPORT_TMPFS_MAX_BYTES:
+        make_dir = get_temp_dir
+    elif size <= constants.METADATA_EXPORT_DISK_MAX_BYTES:
+        make_dir = get_disk_temp_dir
+    else:
+        log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', book_format, size)
+        return None
+    try:
+        return make_dir()
+    except OSError as ex:
+        log.warning('Unable to create metadata temp directory: %s', ex)
+        return None
+
+
+def _apply_metadata_edit(book, book_format, source_path, edit_dir):
+    # Returns (directory, name) of the edited copy, or (None, None) when the edit fails
+    if book_format == "kepub":
         try:
-            return get_temp_dir()
-        except OSError as ex:
-            log.warning('Unable to create metadata temp directory: %s', ex)
-            return None
-    if size <= constants.METADATA_EXPORT_DISK_MAX_BYTES:
-        try:
-            return get_disk_temp_dir()
-        except OSError as ex:
-            log.warning('Unable to create disk metadata temp directory: %s', ex)
-            return None
-    log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', source_path, size)
-    return None
+            return do_kepubify_metadata_replace(book, source_path, edit_dir)
+        except Exception as ex:
+            log.error('Metadata edit failed for %s, serving the original file: %s', source_path, ex)
+            return None, None
+    return do_calibre_export(book.id, book_format, edit_dir)
+
+
+def _no_proxy_buffering(response):
+    # Stop reverse proxies such as nginx from copying the whole body into their own temp files
+    response.headers["X-Accel-Buffering"] = "no"
+    return response
 
 
 def do_download_file(book, book_format, client, data, headers):
     book_name = data.name
-    download_name = filename = staged_dir = None
+    if client == "kobo" and book_format == "kepub" and "Content-Disposition" in headers:
+        headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
+    embed = config.config_embed_metadata and (
+        (book_format == "kepub" and config.config_kepubifypath) or
+        (book_format != "kepub" and config.config_binariesdir))
+    edit_dir = _metadata_edit_dir(book_format, data.uncompressed_size) if embed else None
+    staged_paths = []
     if config.config_use_google_drive:
-        # startTime = time.time()
         df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
-        # log.debug('%s', time.time() - startTime)
-        if df:
-            output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
-            edit_dir = None
-            downloaded_output = False
-            if config.config_embed_metadata and (
-                    (book_format == "kepub" and config.config_kepubifypath) or
-                    (book_format != "kepub" and config.config_binariesdir)):
-                remote_size = df.metadata.get('fileSize')
-                try:
-                    remote_size = int(remote_size)
-                except (TypeError, ValueError):
-                    remote_size = None
-                if remote_size is not None and remote_size > constants.METADATA_EXPORT_DISK_MAX_BYTES:
-                    return gd.do_gdrive_download(df, headers)
-                output_path = os.path.join(config.config_calibre_dir, book.path)
-                if not os.path.exists(output_path):
-                    os.makedirs(output_path)
-                gd.downloadFile(book.path, book_name + "." + book_format, output)
-                downloaded_output = True
-                edit_dir = _metadata_edit_dir(output)
-            if edit_dir:
-                if book_format == "kepub" and config.config_kepubifypath:
-                    filename, download_name = do_kepubify_metadata_replace(book, output, edit_dir)
-                    staged_dir = edit_dir
-                elif book_format != "kepub" and config.config_binariesdir:
-                    filename, download_name = do_calibre_export(book.id, book_format, edit_dir)
-                    if filename is None:
-                        log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
-                                    book.id, download_name)
-                        filename = os.path.dirname(output)
-                        download_name = book_name
-                    else:
-                        staged_dir = edit_dir
-            elif downloaded_output:
-                filename = os.path.dirname(output)
-                download_name = book_name
-            else:
-                return gd.do_gdrive_download(df, headers)
-        else:
+        if not df:
             abort(404)
+        if edit_dir is None:
+            return _no_proxy_buffering(gd.do_gdrive_download(df, headers))
+        output_path = os.path.join(config.config_calibre_dir, book.path)
+        if not os.path.exists(output_path):
+            os.makedirs(output_path)
+        source_path = os.path.join(output_path, book_name + "." + book_format)
+        gd.downloadFile(book.path, book_name + "." + book_format, source_path)
+        staged_paths.append(source_path)
+        source_dir = output_path
     else:
-        filename = os.path.join(config.get_book_path(), book.path)
-        source_path = os.path.join(filename, book_name + "." + book_format)
-        if not os.path.isfile(source_path):
-            log.error('File not found: %s', source_path)
-            abort(404)
+        source_dir = os.path.join(config.get_book_path(), book.path)
+        source_path = os.path.join(source_dir, book_name + "." + book_format)
 
-        if client == "kobo" and book_format == "kepub":
-            headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
-
-        edit_dir = _metadata_edit_dir(source_path) if config.config_embed_metadata else None
-        if book_format == "kepub" and config.config_kepubifypath and edit_dir:
-            filename, download_name = do_kepubify_metadata_replace(book, source_path, edit_dir)
-            staged_dir = edit_dir
-        elif book_format != "kepub" and config.config_binariesdir and edit_dir:
-            filename, download_name = do_calibre_export(book.id, book_format, edit_dir)
-            if filename is None:
-                log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
-                            book.id, download_name)
-                filename = os.path.join(config.get_book_path(), book.path)
-                download_name = book_name
-            else:
-                staged_dir = edit_dir
+    filename, download_name = source_dir, book_name
+    if edit_dir:
+        edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
+        if edited_dir is None:
+            log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
+                        book.id, book_name)
         else:
-            download_name = book_name
+            filename, download_name = edited_dir, edited_name
+            staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
 
-    # Clean up staged copies after the response is sent so the temp dirs do not grow unbounded
-    if staged_dir:
-        _tmp_path = os.path.join(staged_dir, download_name + "." + book_format)
+    # Remove the staged copies once the response has been sent so temp and library dirs do not grow unbounded
+    if staged_paths:
         @after_this_request
-        def _cleanup_staged_download(resp):
-            try:
-                os.remove(_tmp_path)
-            except OSError as ex:
-                log.warning('Failed to remove staged download %s: %s', _tmp_path, ex)
+        def _cleanup_staged_downloads(resp):
+            for path in staged_paths:
+                try:
+                    os.remove(path)
+                except OSError as ex:
+                    log.warning('Failed to remove staged download %s: %s', path, ex)
             return resp
     file_path = os.path.join(filename, download_name + "." + book_format)
     if not os.path.isfile(file_path):
@@ -1091,7 +1066,7 @@ def do_download_file(book, book_format, client, data, headers):
         response.headers[element[0]] = element[1]
     log.info('Downloading file: \'%s\' by %s - %s', format(os.path.join(filename, book_name + "." + book_format)),
              current_user.name, request.headers.get('X-Forwarded-For', request.remote_addr))
-    return response
+    return _no_proxy_buffering(response)
 
 
 def do_kepubify_metadata_replace(book, file_path, tmp_dir=None):

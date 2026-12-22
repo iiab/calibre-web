@@ -11,16 +11,19 @@ from cps import config, constants, embed_helper, helper
 
 
 def test_metadata_edit_skips_when_disk_temp_dir_is_unavailable(tmp_path, monkeypatch):
-    source = tmp_path / "book.epub"
-    source.touch()
-    os.truncate(source, constants.METADATA_EXPORT_TMPFS_MAX_BYTES + 1)
-
     def unavailable():
         raise PermissionError("metadata directory is not writable")
 
     monkeypatch.setattr(helper, "get_disk_temp_dir", unavailable)
 
-    assert helper._metadata_edit_dir(str(source)) is None
+    assert helper._metadata_edit_dir("epub", constants.METADATA_EXPORT_TMPFS_MAX_BYTES + 1) is None
+
+
+def test_metadata_edit_is_skipped_for_audio_and_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(helper, "get_temp_dir", lambda: str(tmp_path))
+
+    assert helper._metadata_edit_dir("mp4", 1) is None
+    assert helper._metadata_edit_dir("mp3", 1) is None
 
 
 def test_calibre_export_removes_partial_output_on_failure(tmp_path, monkeypatch):
@@ -70,9 +73,9 @@ def test_kepubify_removes_partial_output_on_failure(tmp_path, monkeypatch):
 
 def test_large_google_drive_book_is_streamed_without_local_copy(tmp_path, monkeypatch):
     book = SimpleNamespace(path="author", id=1)
-    data = SimpleNamespace(name="book")
-    drive_file = SimpleNamespace(metadata={"fileSize": constants.METADATA_EXPORT_DISK_MAX_BYTES + 1})
-    streamed = object()
+    data = SimpleNamespace(name="book", uncompressed_size=constants.METADATA_EXPORT_DISK_MAX_BYTES + 1)
+    drive_file = SimpleNamespace(metadata={})
+    streamed = SimpleNamespace(headers={})
 
     monkeypatch.setattr(config, "config_use_google_drive", True, raising=False)
     monkeypatch.setattr(config, "config_calibre_dir", str(tmp_path), raising=False)
