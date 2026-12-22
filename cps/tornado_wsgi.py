@@ -4,6 +4,7 @@ import contextvars
 from tornado.wsgi import WSGIContainer
 import tornado
 
+import asyncio
 import os
 import tempfile
 
@@ -206,6 +207,7 @@ class UploadSpoolHandler(RequestHandler):
         self.spool_dir = spool_dir
         self._spool = None
         self._spool_path = None
+        self._pending_write = None
         # The WSGI response is written straight to the connection, so RequestHandler must not finish it
         self._auto_finish = False
 
@@ -213,8 +215,14 @@ class UploadSpoolHandler(RequestHandler):
         fd, self._spool_path = tempfile.mkstemp(dir=self.spool_dir, prefix="upload-")
         self._spool = os.fdopen(fd, "w+b")
 
-    def data_received(self, chunk: bytes) -> None:
-        self._spool.write(chunk)
+    async def data_received(self, chunk: bytes) -> None:
+        # Disk writes run in a worker thread so the event loop keeps serving other connections.
+        # Tornado waits for this before reading more of the body, which applies backpressure.
+        self._pending_write = asyncio.get_running_loop().run_in_executor(None, self._spool.write, chunk)
+        try:
+            await self._pending_write
+        finally:
+            self._pending_write = None
 
     async def post(self) -> None:
         try:
@@ -224,7 +232,11 @@ class UploadSpoolHandler(RequestHandler):
             self._remove_spool()
 
     def on_connection_close(self) -> None:
-        self._remove_spool()
+        # A worker thread may still be writing; remove the file once that write has finished
+        if self._pending_write is not None:
+            self._pending_write.add_done_callback(lambda _: self._remove_spool())
+        else:
+            self._remove_spool()
 
     def _remove_spool(self) -> None:
         if self._spool is None:
