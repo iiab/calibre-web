@@ -26,6 +26,7 @@ import shutil
 import sqlite3
 from uuid import uuid4
 from flask_babel import gettext as _
+from markupsafe import Markup
 
 from . import logger, comic, isoLanguages
 from .constants import BookMeta, XKLB_DB_FILE
@@ -312,7 +313,9 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                         cover_file_path = generate_video_cover(tmp_file_path)
                     c.execute("SELECT * FROM captions WHERE media_id=?", (row['id'],))
                     row = c.fetchone()
-                    description = f"{row['text']}<br><br>Original Internet URL: <a href='{video_url}' target='_blank'>{video_url}</a>" if row is not None else ''
+                    # The address goes between single quotes, and saving the book turns an escaped quote back into a plain one
+                    video_link = Markup("<a href='{0}' target='_blank'>{1}</a>").format(video_url.replace("'", "%27"), video_url)
+                    description = f"{row['text']}<br><br>Original Internet URL: {video_link}" if row is not None else ''
                     meta = BookMeta(
                         file_path=tmp_file_path,
                         extension=original_file_extension,
