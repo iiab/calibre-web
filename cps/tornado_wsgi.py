@@ -15,7 +15,7 @@ from werkzeug.http import parse_options_header
 
 from typing import Callable, Any, Dict, Text
 
-from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY
+from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY, UploadLimitExceeded
 
 # Body bytes are pulled from the app and written to the socket in batches of this size
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
@@ -208,20 +208,29 @@ class MultipartUploadHandler(RequestHandler):
         self.container = container
         self._parser = MultipartStreamParser(boundary, spool_dir)
         self._pending_write = None
+        self._rejected = None
         # The WSGI response is written straight to the connection, so RequestHandler must not finish it
         self._auto_finish = False
 
     async def data_received(self, chunk: bytes) -> None:
+        if self._rejected is not None:
+            return
         # Parsing and disk writes run in a worker thread so the event loop keeps serving other connections.
         # Tornado waits for this before reading more of the body, which applies backpressure.
         self._pending_write = asyncio.get_running_loop().run_in_executor(None, self._parser.feed, bytes(chunk))
         try:
             await self._pending_write
+        except UploadLimitExceeded as ex:
+            self._rejected = str(ex)
+            self._parser.discard()
         finally:
             self._pending_write = None
 
     async def post(self) -> None:
         try:
+            if self._rejected is not None:
+                self.send_error(413, reason=self._rejected)
+                return
             form, files = self._parser.finish()
             await self.container.stream_response(self.request,
                                                  extra_environ={PREPARSED_PARTS_KEY: (form, files)})

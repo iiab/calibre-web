@@ -12,9 +12,15 @@ from werkzeug.http import parse_options_header
 # environ key holding (form, files) parsed ahead of time by MultipartStreamParser
 PREPARSED_PARTS_KEY = "cps.multipart_parts"
 MAX_HEADER_BYTES = 16 * 1024
-MAX_FIELD_BYTES = 16 * 1024 * 1024
+# Same defaults as Werkzeug's Request (max_form_parts and max_form_memory_size)
+MAX_FORM_PARTS = 1000
+MAX_FORM_MEMORY_BYTES = 500_000
 
 _PREAMBLE, _AFTER_DELIMITER, _HEADERS, _BODY, _DONE = range(5)
+
+
+class UploadLimitExceeded(ValueError):
+    pass
 
 
 class StreamedUpload(FileStorage):
@@ -36,6 +42,7 @@ class MultipartStreamParser:
         self._state = _PREAMBLE
         self._form = MultiDict()
         self._files = MultiDict()
+        self._part_count = 0
         self._created_paths: list[str] = []
         self._part_name = ""
         self._part_filename: str | None = None
@@ -122,6 +129,9 @@ class MultipartStreamParser:
         return True
 
     def _start_part(self, block: bytes) -> None:
+        self._part_count += 1
+        if self._part_count > MAX_FORM_PARTS:
+            raise UploadLimitExceeded("Too many multipart form parts")
         headers = {}
         for line in block.decode("utf-8", "replace").split("\r\n"):
             key, sep, value = line.partition(":")
@@ -144,8 +154,8 @@ class MultipartStreamParser:
             self._part_file.write(data)
             return
         self._part_value += data
-        if len(self._part_value) > MAX_FIELD_BYTES:
-            raise ValueError("Multipart form field is too large")
+        if len(self._part_value) > MAX_FORM_MEMORY_BYTES:
+            raise UploadLimitExceeded("Multipart form field is too large")
 
     def _finish_part(self) -> None:
         if self._part_file is not None:

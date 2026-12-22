@@ -6,7 +6,8 @@ import pytest
 from flask import Flask, Response, request
 from tornado.testing import AsyncHTTPTestCase
 
-from cps.multipart_stream import MultipartStreamParser, PreparsedFormRequest, move_upload
+from cps.multipart_stream import (MultipartStreamParser, PreparsedFormRequest, UploadLimitExceeded,
+                                  move_upload)
 from cps.tornado_wsgi import MyWSGIContainer, UploadRoutingApplication
 
 BOUNDARY = "XBOUNDARY"
@@ -42,6 +43,47 @@ def test_parts_are_recovered_however_the_body_is_chunked(tmp_path, chunk_size):
     assert form["title"] == FIELD_VALUE
     assert files["btn-upload"].filename == "a.epub"
     assert files["btn-upload"].stream.read() == FILE_BYTES
+
+
+def field_part(name, value):
+    return (b"--XBOUNDARY\r\n"
+            + b'Content-Disposition: form-data; name="' + name.encode() + b'"\r\n'
+            + b"\r\n"
+            + value + b"\r\n")
+
+
+def test_exactly_the_werkzeug_default_number_of_parts_is_accepted(tmp_path):
+    body = b"".join(field_part(f"f{i}", b"v") for i in range(1000)) + b"--XBOUNDARY--\r\n"
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    parser.feed(body)
+
+    form, _files = parser.finish()
+
+    assert len(form) == 1000
+
+
+def test_more_than_the_werkzeug_default_number_of_parts_is_rejected(tmp_path):
+    body = b"".join(field_part(f"f{i}", b"v") for i in range(1001)) + b"--XBOUNDARY--\r\n"
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+
+    with pytest.raises(UploadLimitExceeded):
+        parser.feed(body)
+
+
+def test_text_field_over_the_werkzeug_default_size_is_rejected(tmp_path):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+
+    with pytest.raises(UploadLimitExceeded):
+        parser.feed(field_part("big", b"x" * 500_001) + b"--XBOUNDARY--\r\n")
+
+
+def test_text_field_at_the_werkzeug_default_size_is_accepted(tmp_path):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    parser.feed(field_part("big", b"x" * 500_000) + b"--XBOUNDARY--\r\n")
+
+    form, _files = parser.finish()
+
+    assert len(form["big"]) == 500_000
 
 
 def test_move_upload_renames_the_spooled_file_into_place(tmp_path):
@@ -89,6 +131,14 @@ class MultipartUploadEndToEndTest(AsyncHTTPTestCase):
 
     def get_app(self):
         return UploadRoutingApplication(MyWSGIContainer(flask_app.wsgi_app), lambda size: self.spool_dir)
+
+    def test_oversized_text_field_gets_413_and_leaves_no_spool_files(self):
+        body = field_part("title", b"x" * 500_001) + b"--XBOUNDARY--\r\n"
+        response = self.fetch("/upload", method="POST", body=body,
+                              headers={"Content-Type": "multipart/form-data; boundary=XBOUNDARY"})
+
+        assert response.code == 413
+        assert os.listdir(self.spool_dir) == []
 
     def test_flask_sees_multipart_fields_and_file_and_spool_is_cleaned_up(self):
         response = self.fetch("/upload", method="POST", body=build_body(),
