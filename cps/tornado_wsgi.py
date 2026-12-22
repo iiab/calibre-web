@@ -5,16 +5,17 @@ from tornado.wsgi import WSGIContainer
 import tornado
 
 import asyncio
-import os
-import tempfile
 
 from tornado import httputil
 from tornado.ioloop import IOLoop
 from tornado.iostream import StreamClosedError
 from tornado.log import access_log, app_log
 from tornado.web import Application, FallbackHandler, RequestHandler, stream_request_body
+from werkzeug.http import parse_options_header
 
 from typing import Callable, Any, Dict, Text
+
+from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY
 
 # Body bytes are pulled from the app and written to the socket in batches of this size
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
@@ -41,7 +42,8 @@ class MyWSGIContainer(WSGIContainer):
     def __call__(self, request: httputil.HTTPServerRequest) -> None:
         IOLoop.current().spawn_callback(self.stream_response, request)
 
-    async def stream_response(self, request: httputil.HTTPServerRequest, body_file: Any = None) -> None:
+    async def stream_response(self, request: httputil.HTTPServerRequest,
+                              extra_environ: Dict[Text, Any] | None = None) -> None:
         connection = request.connection
         assert connection is not None
 
@@ -67,8 +69,8 @@ class MyWSGIContainer(WSGIContainer):
 
         try:
             environ = MyWSGIContainer.environ(self, request)
-            if body_file is not None:
-                environ["wsgi.input"] = body_file
+            if extra_environ:
+                environ.update(extra_environ)
         except ValueError:
             # Malformed request line or Host header
             try:
@@ -198,27 +200,21 @@ class MyWSGIContainer(WSGIContainer):
 
 
 @stream_request_body
-class UploadSpoolHandler(RequestHandler):
-    # Writes a multipart request body to a temp file as it arrives, then gives the file to the WSGI app as
-    # wsgi.input. Only the current chunk is in RAM, so large uploads don't grow the process.
+class MultipartUploadHandler(RequestHandler):
+    # Parses a multipart body as it arrives: file parts go to the spool dir, fields stay in memory.
+    # Only the current chunk is in RAM, so large uploads don't grow the process.
 
-    def initialize(self, container: MyWSGIContainer, spool_dir: str) -> None:
+    def initialize(self, container: MyWSGIContainer, boundary: str, spool_dir: str) -> None:
         self.container = container
-        self.spool_dir = spool_dir
-        self._spool = None
-        self._spool_path = None
+        self._parser = MultipartStreamParser(boundary, spool_dir)
         self._pending_write = None
         # The WSGI response is written straight to the connection, so RequestHandler must not finish it
         self._auto_finish = False
 
-    def prepare(self) -> None:
-        fd, self._spool_path = tempfile.mkstemp(dir=self.spool_dir, prefix="upload-")
-        self._spool = os.fdopen(fd, "w+b")
-
     async def data_received(self, chunk: bytes) -> None:
-        # Disk writes run in a worker thread so the event loop keeps serving other connections.
+        # Parsing and disk writes run in a worker thread so the event loop keeps serving other connections.
         # Tornado waits for this before reading more of the body, which applies backpressure.
-        self._pending_write = asyncio.get_running_loop().run_in_executor(None, self._spool.write, chunk)
+        self._pending_write = asyncio.get_running_loop().run_in_executor(None, self._parser.feed, bytes(chunk))
         try:
             await self._pending_write
         finally:
@@ -226,39 +222,35 @@ class UploadSpoolHandler(RequestHandler):
 
     async def post(self) -> None:
         try:
-            self._spool.seek(0)
-            await self.container.stream_response(self.request, body_file=self._spool)
+            form, files = self._parser.finish()
+            await self.container.stream_response(self.request,
+                                                 extra_environ={PREPARSED_PARTS_KEY: (form, files)})
         finally:
-            self._remove_spool()
+            self._parser.discard()
 
     def on_connection_close(self) -> None:
-        # A worker thread may still be writing; remove the file once that write has finished
+        # A worker thread may still be writing; discard the files once that write has finished
         if self._pending_write is not None:
-            self._pending_write.add_done_callback(lambda _: self._remove_spool())
+            self._pending_write.add_done_callback(lambda _: self._parser.discard())
         else:
-            self._remove_spool()
-
-    def _remove_spool(self) -> None:
-        if self._spool is None:
-            return
-        self._spool.close()
-        self._spool = None
-        try:
-            os.remove(self._spool_path)
-        except OSError:
-            app_log.warning("Could not remove upload spool file %s", self._spool_path)
+            self._parser.discard()
 
 
 class UploadRoutingApplication(Application):
-    # Multipart POSTs stream to disk; every other request keeps the buffered WSGI path
-    def __init__(self, container: MyWSGIContainer, spool_dir: str) -> None:
+    # Multipart POSTs are parsed as they arrive; every other request keeps the buffered WSGI path.
+    # spool_dir_for_size maps a request's Content-Length to the directory its file parts are written to.
+    def __init__(self, container: MyWSGIContainer, spool_dir_for_size: Callable[[int], str]) -> None:
         self.container = container
-        self.spool_dir = spool_dir
+        self.spool_dir_for_size = spool_dir_for_size
         super().__init__([(r".*", FallbackHandler, {"fallback": container})])
 
     def find_handler(self, request: httputil.HTTPServerRequest, **kwargs: Any) -> Any:
         content_type = request.headers.get("Content-Type", "")
-        if request.method == "POST" and content_type.lower().startswith("multipart/form-data"):
-            return self.get_handler_delegate(request, UploadSpoolHandler,
-                                             {"container": self.container, "spool_dir": self.spool_dir})
+        _, params = parse_options_header(content_type)
+        boundary = params.get("boundary")
+        if request.method == "POST" and content_type.lower().startswith("multipart/form-data") and boundary:
+            size = int(request.headers.get("Content-Length", 0))
+            return self.get_handler_delegate(request, MultipartUploadHandler,
+                                             {"container": self.container, "boundary": boundary,
+                                              "spool_dir": self.spool_dir_for_size(size)})
         return super().find_handler(request, **kwargs)

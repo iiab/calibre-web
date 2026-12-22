@@ -25,7 +25,7 @@ import hashlib
 import time
 from io import BytesIO
 
-from . import logger
+from . import constants, logger
 
 log = logger.create()
 
@@ -73,6 +73,17 @@ def get_disk_temp_dir():
         return None
     os.makedirs(tmp_dir, exist_ok=True)
     return tmp_dir
+
+
+def get_upload_spool_dir(size):
+    # Same split as metadata edits: small uploads stay in the temp dir, larger ones go to disk
+    if size <= constants.UPLOAD_TMPFS_MAX_BYTES:
+        return get_temp_dir()
+    disk_dir = get_disk_temp_dir()
+    if disk_dir is None:
+        log.info('No disk location for a %d byte upload; spooling to the temp dir', size)
+        return get_temp_dir()
+    return disk_dir
 
 
 # Files younger than this may still be in use by an upload or download

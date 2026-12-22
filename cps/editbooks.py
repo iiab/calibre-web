@@ -46,6 +46,7 @@ from .tasks.upload import TaskUpload
 from .tasks.metadata_extract import TaskMetadataExtract
 from .render_template import render_title_template
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
+from .multipart_stream import move_upload
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
 from .file_helper import validate_mime_type, get_temp_dir
@@ -1765,7 +1766,7 @@ def upload_book_formats(requested_files, book, book_id, no_cover=True):
                     error = True
                     continue
             try:
-                requested_file.save(saved_filename)
+                move_upload(requested_file, saved_filename)
             except OSError:
                 flash(_("Failed to store file %(file)s.", file=saved_filename), category="error")
                 error = True

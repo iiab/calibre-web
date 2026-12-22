@@ -34,7 +34,7 @@ try:
     _GEVENT = True
 except ImportError:
     from .tornado_wsgi import MyWSGIContainer, UploadRoutingApplication
-    from .file_helper import get_temp_dir
+    from .file_helper import get_upload_spool_dir
     from tornado.httpserver import HTTPServer
     from tornado.ioloop import IOLoop
     from tornado import netutil
@@ -248,9 +248,9 @@ class WebServer(object):
             import asyncio
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         try:
-            # Matches the upload limit of IIAB's nginx. Multipart uploads are spooled to disk as they arrive;
-            # other request bodies are still held in RAM up to this size.
-            application = UploadRoutingApplication(MyWSGIContainer(self.app), get_temp_dir())
+            # Matches the upload limit of IIAB's nginx. Multipart uploads are parsed as they arrive, with file
+            # parts spooled by size (temp dir or disk); other request bodies are still held in RAM up to this size.
+            application = UploadRoutingApplication(MyWSGIContainer(self.app), get_upload_spool_dir)
             http_server = HTTPServer(application,
                                      max_buffer_size=constants.UPLOAD_MAX_BYTES,
                                      max_body_size=constants.UPLOAD_MAX_BYTES,

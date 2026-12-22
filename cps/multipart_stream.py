@@ -1,0 +1,185 @@
+import contextlib
+import errno
+import io
+import os
+import shutil
+from uuid import uuid4
+
+from flask import Request
+from werkzeug.datastructures import FileStorage, MultiDict
+from werkzeug.http import parse_options_header
+
+# environ key holding (form, files) parsed ahead of time by MultipartStreamParser
+PREPARSED_PARTS_KEY = "cps.multipart_parts"
+MAX_HEADER_BYTES = 16 * 1024
+MAX_FIELD_BYTES = 16 * 1024 * 1024
+
+_PREAMBLE, _AFTER_DELIMITER, _HEADERS, _BODY, _DONE = range(5)
+
+
+class StreamedUpload(FileStorage):
+    # A file part already written to disk; `path` lets move_upload rename it instead of copying it
+    def __init__(self, path: str, filename: str, name: str, content_type: str | None) -> None:
+        super().__init__(stream=open(path, "rb"), filename=filename, name=name, content_type=content_type)
+        self.path = path
+
+
+class MultipartStreamParser:
+    # Parses a multipart/form-data body as it arrives. Form fields stay in memory; file parts are written
+    # to spool_dir as they arrive, so the body is never held in RAM.
+
+    def __init__(self, boundary: str, spool_dir: str) -> None:
+        self._delimiter = b"\r\n--" + boundary.encode("latin-1")
+        self._spool_dir = spool_dir
+        # The leading CRLF lets the first delimiter match like every later one
+        self._buffer = bytearray(b"\r\n")
+        self._state = _PREAMBLE
+        self._form = MultiDict()
+        self._files = MultiDict()
+        self._created_paths: list[str] = []
+        self._part_name = ""
+        self._part_filename: str | None = None
+        self._part_content_type: str | None = None
+        self._part_path: str | None = None
+        self._part_file = None
+        self._part_value = bytearray()
+
+    def feed(self, data: bytes) -> None:
+        self._buffer += data
+        while self._state != _DONE and self._step():
+            pass
+        if self._state == _DONE:
+            self._buffer.clear()
+
+    def finish(self) -> tuple[MultiDict, MultiDict]:
+        if self._state != _DONE:
+            raise ValueError("Incomplete multipart body")
+        return self._form, self._files
+
+    def discard(self) -> None:
+        # Removes every file this parser created that wasn't moved away by move_upload
+        if self._part_file is not None:
+            self._part_file.close()
+            self._part_file = None
+        for _name, upload in self._files.items(multi=True):
+            upload.stream.close()
+        for path in self._created_paths:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+        self._created_paths.clear()
+
+    def _step(self) -> bool:
+        if self._state in (_PREAMBLE, _BODY):
+            return self._scan_for_delimiter()
+        if self._state == _AFTER_DELIMITER:
+            return self._read_after_delimiter()
+        return self._read_headers()
+
+    def _scan_for_delimiter(self) -> bool:
+        index = self._buffer.find(self._delimiter)
+        if index < 0:
+            # Keep a tail that could be the start of a delimiter split across chunks
+            safe = len(self._buffer) - (len(self._delimiter) - 1)
+            if safe > 0:
+                if self._state == _BODY:
+                    self._write_part(bytes(self._buffer[:safe]))
+                del self._buffer[:safe]
+            return False
+        if self._state == _BODY:
+            self._write_part(bytes(self._buffer[:index]))
+            self._finish_part()
+        del self._buffer[:index + len(self._delimiter)]
+        self._state = _AFTER_DELIMITER
+        return True
+
+    def _read_after_delimiter(self) -> bool:
+        if len(self._buffer) < 2:
+            return False
+        marker = bytes(self._buffer[:2])
+        if marker == b"--":
+            self._state = _DONE
+            return True
+        if marker != b"\r\n":
+            raise ValueError("Malformed multipart body")
+        del self._buffer[:2]
+        self._state = _HEADERS
+        return True
+
+    def _read_headers(self) -> bool:
+        if self._buffer.startswith(b"\r\n"):
+            # A part with no headers
+            block = b""
+            del self._buffer[:2]
+        else:
+            end = self._buffer.find(b"\r\n\r\n")
+            if end < 0:
+                if len(self._buffer) > MAX_HEADER_BYTES:
+                    raise ValueError("Multipart part headers are too large")
+                return False
+            block = bytes(self._buffer[:end])
+            del self._buffer[:end + 4]
+        self._start_part(block)
+        return True
+
+    def _start_part(self, block: bytes) -> None:
+        headers = {}
+        for line in block.decode("utf-8", "replace").split("\r\n"):
+            key, sep, value = line.partition(":")
+            if sep:
+                headers[key.strip().lower()] = value.strip()
+        _, params = parse_options_header(headers.get("content-disposition", ""))
+        self._part_name = params.get("name", "")
+        self._part_filename = params.get("filename")
+        self._part_content_type = headers.get("content-type")
+        if self._part_filename is not None:
+            self._part_path = os.path.join(self._spool_dir, "upload-" + uuid4().hex)
+            self._created_paths.append(self._part_path)
+            self._part_file = open(self._part_path, "wb")
+        else:
+            self._part_value = bytearray()
+        self._state = _BODY
+
+    def _write_part(self, data: bytes) -> None:
+        if self._part_file is not None:
+            self._part_file.write(data)
+            return
+        self._part_value += data
+        if len(self._part_value) > MAX_FIELD_BYTES:
+            raise ValueError("Multipart form field is too large")
+
+    def _finish_part(self) -> None:
+        if self._part_file is not None:
+            self._part_file.close()
+            self._part_file = None
+            upload = StreamedUpload(self._part_path, self._part_filename, self._part_name,
+                                    self._part_content_type)
+            self._files.add(self._part_name, upload)
+        else:
+            self._form.add(self._part_name, self._part_value.decode("utf-8", "replace"))
+        self._part_value = bytearray()
+
+
+def move_upload(upload: FileStorage, destination: str) -> None:
+    # Renames a spooled upload into place; other uploads are copied by FileStorage.save
+    if not isinstance(upload, StreamedUpload):
+        upload.save(destination)
+        return
+    upload.stream.close()
+    try:
+        os.replace(upload.path, destination)
+    except OSError as ex:
+        if ex.errno != errno.EXDEV:
+            raise
+        # Spool and destination are on different filesystems, so the rename can't work
+        shutil.copyfile(upload.path, destination)
+        os.remove(upload.path)
+
+
+class PreparsedFormRequest(Request):
+    # Uses the form and files that the Tornado layer already parsed, instead of reading the body again
+    def _load_form_data(self) -> None:
+        parts = self.environ.get(PREPARSED_PARTS_KEY)
+        if parts is None:
+            return super()._load_form_data()
+        form, files = parts
+        self.__dict__.update(stream=io.BytesIO(), form=form, files=files)
