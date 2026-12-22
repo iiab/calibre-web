@@ -97,6 +97,23 @@ class StreamingWSGITest(AsyncHTTPTestCase):
                     test.iterator_thread = threading.current_thread()
                     return iter([b"iter"])
             return ThreadCheckingBody()
+        if path == "/body-thread":
+            self.app_thread = threading.current_thread()
+            start_response("200 OK", [("Content-Length", "4")])
+            test = self
+
+            class ThreadCheckingBody:
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    test.body_thread = threading.current_thread()
+                    if getattr(self, "sent", False):
+                        raise StopIteration
+                    self.sent = True
+                    return b"body"
+
+            return ThreadCheckingBody()
         start_response("200 OK", [("Content-Length", "10")])
         return self.chunks(b"0123456789abcdef")
 
@@ -108,6 +125,8 @@ class StreamingWSGITest(AsyncHTTPTestCase):
         self.stream_continue = Event()
         self.body_started = Event()
         self.iterator_thread = None
+        self.app_thread = None
+        self.body_thread = None
         return MyWSGIContainer(self.wsgi_app)
 
     def test_body_matching_declared_length_is_streamed_in_full(self):
@@ -215,6 +234,13 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert response.body == b"iter"
         assert self.iterator_thread is not threading.main_thread()
+
+    def test_response_body_is_pulled_on_a_separate_executor(self):
+        response = self.fetch("/body-thread")
+
+        assert response.code == 200
+        assert response.body == b"body"
+        assert self.app_thread is not self.body_thread
 
     def test_body_longer_than_declared_length_aborts_the_connection(self):
         with self.assertRaises(HTTPStreamClosedError):

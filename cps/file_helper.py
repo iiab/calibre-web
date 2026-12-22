@@ -146,8 +146,12 @@ def validate_mime_type(file_buffer, allowed_extensions):
             allowed_mimetypes.append(get_mimetype("." + x))
         except KeyError:
             log.error("Unkown mimetype for Extension: {}".format(x))
-    tmp_mime_type = mime.from_buffer(file_buffer.read(MIME_SNIFF_BYTES))
-    file_buffer.seek(0)
+    file_path = getattr(file_buffer, "path", None)
+    if file_path and os.path.isfile(file_path):
+        tmp_mime_type = mime.from_file(file_path)
+    else:
+        tmp_mime_type = mime.from_buffer(file_buffer.read(MIME_SNIFF_BYTES))
+        file_buffer.seek(0)
     if any(mime_type in tmp_mime_type for mime_type in allowed_mimetypes):
         return True
     # Some epubs show up as zip mimetypes

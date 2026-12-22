@@ -92,6 +92,24 @@ def test_validate_mime_type_only_reads_a_bounded_prefix(monkeypatch):
     assert buffer.tell() == 0
 
 
+def test_validate_mime_type_uses_spooled_file_path(monkeypatch, tmp_path):
+    path = tmp_path / "upload.doc"
+    path.write_bytes(b"document")
+
+    class FakeMagic:
+        def from_file(self, value):
+            assert value == str(path)
+            return "text/plain"
+
+        def from_buffer(self, _value):
+            raise AssertionError("spooled uploads should be checked by path")
+
+    monkeypatch.setattr(file_helper, "error", None)
+    monkeypatch.setattr(file_helper, "magic", SimpleNamespace(Magic=lambda **_kwargs: FakeMagic()))
+
+    assert file_helper.validate_mime_type(SimpleNamespace(path=str(path)), ["txt"])
+
+
 def test_validate_mime_type_keeps_epub_zip_fallback(monkeypatch):
     archive = BytesIO()
     with zipfile.ZipFile(archive, "w") as epub:

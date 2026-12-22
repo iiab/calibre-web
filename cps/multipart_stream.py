@@ -1,3 +1,21 @@
+# -*- coding: utf-8 -*-
+
+#  This file is part of the Calibre-Web (https://github.com/janeczku/calibre-web)
+#    Copyright (C) 2026 Jacob Chapman
+#
+#  This program is free software: you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation, either version 3 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  You should have received a copy of the GNU General Public License
+#  along with this program. If not, see <http://www.gnu.org/licenses/>.
+
 import contextlib
 import errno
 import io
@@ -14,6 +32,7 @@ PREPARSED_PARTS_KEY = "cps.multipart_parts"
 MAX_HEADER_BYTES = 16 * 1024
 # Same defaults as Werkzeug's Request (max_form_parts and max_form_memory_size)
 MAX_FORM_PARTS = 1000
+MAX_FILE_PARTS = 100
 MAX_FORM_MEMORY_BYTES = 500_000
 
 _PREAMBLE, _AFTER_DELIMITER, _HEADERS, _BODY, _DONE = range(5)
@@ -43,6 +62,7 @@ class MultipartStreamParser:
         self._form = MultiDict()
         self._files = MultiDict()
         self._part_count = 0
+        self._file_part_count = 0
         self._created_paths: list[str] = []
         self._part_name = ""
         self._part_filename: str | None = None
@@ -162,15 +182,23 @@ class MultipartStreamParser:
         self._part_filename = params.get("filename")
         self._part_content_type = headers.get("content-type")
         if self._part_filename is not None:
+            self._file_part_count += 1
+            if self._file_part_count > MAX_FILE_PARTS:
+                raise UploadLimitExceeded("Too many multipart file parts")
             self._part_path = os.path.join(self._spool_dir, "upload-" + uuid4().hex)
             self._created_paths.append(self._part_path)
-            self._part_file = open(self._part_path, "wb")
+            self._part_file = None
         else:
             self._part_value = bytearray()
         self._state = _BODY
 
     def _write_part(self, data: bytes) -> None:
         if self._part_file is not None:
+            self._part_file.write(data)
+            return
+        if self._part_filename is not None:
+            assert self._part_path is not None
+            self._part_file = open(self._part_path, "wb")
             self._part_file.write(data)
             return
         if len(self._part_value) + len(data) > MAX_FORM_MEMORY_BYTES:
@@ -181,11 +209,13 @@ class MultipartStreamParser:
         self._form_memory_bytes += len(data)
 
     def _finish_part(self) -> None:
-        if self._part_file is not None:
-            self._part_file.close()
-            self._part_file = None
+        if self._part_filename is not None:
+            if self._part_file is not None:
+                self._part_file.close()
+                self._part_file = None
             assert self._part_path is not None
-            assert self._part_filename is not None
+            if not os.path.exists(self._part_path):
+                open(self._part_path, "wb").close()
             upload = StreamedUpload(self._part_path, self._part_filename, self._part_name,
                                     self._part_content_type)
             self._files.add(self._part_name, upload)

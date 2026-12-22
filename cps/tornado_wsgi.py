@@ -1,6 +1,25 @@
+# -*- coding: utf-8 -*-
+
+#  This file is part of the Calibre-Web (https://github.com/janeczku/calibre-web)
+#    Copyright (C) 2022 OzzieIsaacs
+#
+#  This program is free software: you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation, either version 3 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  You should have received a copy of the GNU General Public License
+#  along with this program. If not, see <http://www.gnu.org/licenses/>.
+
 import asyncio
 import contextvars
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -63,6 +82,7 @@ class MyWSGIContainer(WSGIContainer):
 
     def __init__(self, wsgi_application, executor=None):
         super().__init__(wsgi_application, executor=executor)
+        self.body_executor = ThreadPoolExecutor(thread_name_prefix="wsgi-body")
         if executor is None:
             # Use asyncio's default ThreadPoolExecutor instead of the base
             # class's synchronous DummyExecutor so requests do not block the
@@ -73,7 +93,8 @@ class MyWSGIContainer(WSGIContainer):
         IOLoop.current().spawn_callback(self.stream_response, request)
 
     async def stream_response(self, request: httputil.HTTPServerRequest,
-                              extra_environ: dict[str, Any] | None = None) -> None:
+                              extra_environ: dict[str, Any] | None = None,
+                              before_close: Callable[[], None] | None = None) -> None:
         connection = request.connection
         assert connection is not None
 
@@ -84,6 +105,9 @@ class MyWSGIContainer(WSGIContainer):
         async def run(func: Callable[..., Any], *args: Any) -> Any:
             # Each step is a short job in a worker thread; the event loop writes to the socket between steps
             return await loop.run_in_executor(self.executor, context.run, func, *args)
+
+        async def run_body(func: Callable[..., Any], *args: Any) -> Any:
+            return await loop.run_in_executor(self.body_executor, context.run, func, *args)
 
         wsgi_state: dict[str, Any] = {}
         written_chunks: list[bytes] = []
@@ -126,7 +150,7 @@ class MyWSGIContainer(WSGIContainer):
             # PEP 3333 allows start_response to be called lazily from the first
             # body chunk, but a HEAD response must not pull the body to find it.
             if "status" not in wsgi_state and request.method != "HEAD":
-                first_data, body_ended = await run(
+                first_data, body_ended = await run_body(
                     _pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES, wsgi_state
                 )
                 body_started = True
@@ -163,10 +187,10 @@ class MyWSGIContainer(WSGIContainer):
 
             if body_allowed:
                 if not body_started:
-                    first_data, body_ended = await run(
+                    first_data, body_ended = await run_body(
                         _pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES
                     )
-                await self._send_body(connection, run, body, written_chunks,
+                await self._send_body(connection, run_body, body, written_chunks,
                                       first_data, body_ended, declared_length)
             connection.finish()
             if close_after_body:
@@ -190,10 +214,13 @@ class MyWSGIContainer(WSGIContainer):
                 except StreamClosedError:
                     pass
         finally:
+            if before_close is not None:
+                before_close()
             if hasattr(app_response, "close"):
                 try:
+                    close_task = asyncio.create_task(run_body(app_response.close))
                     await asyncio.wait_for(
-                        run(app_response.close),
+                        asyncio.shield(close_task),
                         WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
                     )
                 except asyncio.TimeoutError:
@@ -263,7 +290,8 @@ class MultipartUploadHandler(RequestHandler):
         self.container = container
         self._parser = MultipartStreamParser(boundary, spool_dir)
         self._pending_write = None
-        self._rejected = None
+        self._rejected: tuple[int, str] | None = None
+        self._post_started = False
         # The WSGI response is written straight to the connection, so RequestHandler must not finish it
         self._auto_finish = False
 
@@ -276,23 +304,43 @@ class MultipartUploadHandler(RequestHandler):
         try:
             await self._pending_write
         except UploadLimitExceeded as ex:
-            self._rejected = str(ex)
+            self._rejected = (413, str(ex))
+            self._parser.discard()
+        except OSError:
+            logger.exception("Unable to store multipart upload")
+            self._rejected = (507, "Unable to store upload")
+            self._parser.discard()
+        except ValueError as ex:
+            self._rejected = (400, str(ex))
             self._parser.discard()
         finally:
             self._pending_write = None
 
     async def post(self) -> None:
+        self._post_started = True
         try:
             if self._rejected is not None:
-                self.send_error(413, reason=self._rejected)
+                status, reason = self._rejected
+                self.send_error(status, reason=reason)
                 return
             form, files = self._parser.finish()
             await self.container.stream_response(self.request,
-                                                 extra_environ={PREPARSED_PARTS_KEY: (form, files)})
+                                                 extra_environ={PREPARSED_PARTS_KEY: (form, files)},
+                                                 before_close=self._parser.discard)
+        except UploadLimitExceeded as ex:
+            self.send_error(413, reason=str(ex))
+        except OSError:
+            logger.exception("Unable to store multipart upload")
+            self.send_error(507, reason="Unable to store upload")
+        except ValueError as ex:
+            self.send_error(400, reason=str(ex))
         finally:
             self._parser.discard()
 
     def on_connection_close(self) -> None:
+        super().on_connection_close()
+        if self._post_started:
+            return
         # A worker thread may still be writing; discard the files once that write has finished
         if self._pending_write is not None:
             self._pending_write.add_done_callback(lambda _: self._parser.discard())

@@ -1,6 +1,8 @@
 import os
 import shutil
 import tempfile
+import time
+from unittest.mock import patch
 
 import pytest
 from flask import Flask, Response, request
@@ -49,6 +51,42 @@ def test_parts_are_recovered_however_the_body_is_chunked(tmp_path, chunk_size):
     assert form["title"] == FIELD_VALUE
     assert files["btn-upload"].filename == "a.epub"
     assert files["btn-upload"].stream.read() == FILE_BYTES
+
+
+def test_file_part_is_not_opened_until_body_bytes_arrive(tmp_path):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    header = (
+        b"--XBOUNDARY\r\n"
+        b'Content-Disposition: form-data; name="book"; filename="empty.epub"\r\n'
+        b"\r\n"
+    )
+
+    parser.feed(header)
+
+    assert list(tmp_path.iterdir()) == []
+
+    parser.feed(b"\r\n--XBOUNDARY--\r\n")
+    _form, files = parser.finish()
+
+    assert files["book"].stream.read() == b""
+
+
+def test_too_many_file_parts_are_rejected(tmp_path):
+    parts = []
+    for index in range(101):
+        parts.append(
+            b"--XBOUNDARY\r\n"
+            + f'Content-Disposition: form-data; name="book{index}"; filename="book{index}.epub"\r\n'.encode()
+            + b"\r\n\r\n"
+        )
+    body = b"".join(parts) + b"--XBOUNDARY--\r\n"
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+
+    with pytest.raises(UploadLimitExceeded):
+        parser.feed(body)
+
+    parser.discard()
+    assert list(tmp_path.iterdir()) == []
 
 
 def field_part(name, value):
@@ -211,9 +249,19 @@ class MultipartUploadEndToEndTest(AsyncHTTPTestCase):
         assert response.code == 413
         assert os.listdir(self.spool_dir) == []
 
+    def test_full_disk_while_spooling_gets_507(self):
+        with patch.object(MultipartStreamParser, "feed", side_effect=OSError("no space left")):
+            response = self.fetch("/upload", method="POST", body=build_body(),
+                                  headers={"Content-Type": "multipart/form-data; boundary=XBOUNDARY"})
+
+        assert response.code == 507
+
     def test_flask_sees_multipart_fields_and_file_and_spool_is_cleaned_up(self):
         response = self.fetch("/upload", method="POST", body=build_body(),
                               headers={"Content-Type": "multipart/form-data; boundary=XBOUNDARY"})
 
         assert response.body == FIELD_VALUE.encode("utf-8") + b"|a.epub|" + FILE_BYTES
+        deadline = time.monotonic() + 1
+        while os.listdir(self.spool_dir) and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert os.listdir(self.spool_dir) == []
