@@ -20,6 +20,7 @@
 import os
 import re
 import json
+import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 import unidecode
@@ -55,6 +56,7 @@ log = logger.create()
 
 cc_exceptions = ['composite', 'series']
 cc_classes = {}
+_cc_classes_lock = threading.Lock()
 
 Base = declarative_base()
 
@@ -714,9 +716,11 @@ class CalibreDB:
 
         try:
             cc = list(conn.execute(text("SELECT id, datatype FROM custom_columns")))
-            missing_cc = cc if not cc_classes else [row for row in cc if row[0] not in cc_classes]
-            if missing_cc:
-                cls.setup_db_cc_classes(missing_cc)
+            # Requests run in parallel threads: only one may define the classes for a new column
+            with _cc_classes_lock:
+                missing_cc = cc if not cc_classes else [row for row in cc if row[0] not in cc_classes]
+                if missing_cc:
+                    cls.setup_db_cc_classes(missing_cc)
         except OperationalError as e:
             log.error_or_exception(e)
             return None
