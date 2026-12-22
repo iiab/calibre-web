@@ -92,10 +92,10 @@ def test_fallback_only_name_parts_are_unique_per_locale(locale_key):
         assert all(part_counts[part] == 1 for part in parts), code
 
 
-def test_fallback_name_matching_comma_separated_part_is_disambiguated():
-    """A fallback name equal to one part of a comma-separated translation must not be added as-is."""
-    assert isoLanguages.get_language_name(Locale.parse("pt"), "aso") == "Dano (aso)"
-    assert isoLanguages.get_language_code_from_name(Locale.parse("pt"), ["Norueguês", " Dano"]) == ["nor"]
+def test_fallback_name_is_not_a_translation_part_after_comma_removal():
+    """Translations no longer contain commas, so 'Dano' is aso's plain English name, not a translation part."""
+    assert isoLanguages.get_language_name(Locale.parse("pt"), "aso") == "Dano"
+    assert isoLanguages.get_language_code_from_name(Locale.parse("pt"), ["Norueguês", " Dano"]) == ["nor", "aso"]
 
 
 @pytest.mark.parametrize("locale_key", sorted(isoLanguages._LANGUAGE_NAMES))
