@@ -40,3 +40,19 @@ def test_disk_export_dir_is_available_inside_source_tree(monkeypatch):
     monkeypatch.setattr(config, "config_port", 8083, raising=False)
 
     assert file_helper._disk_export_dir().startswith(constants.BASE_DIR)
+
+
+def test_discard_failed_upload_keeps_files_outside_temp_dir(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cps import editbooks
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    library_file = tmp_path / "library" / "book.epub"
+    library_file.parent.mkdir()
+    library_file.write_bytes(b"book")
+    monkeypatch.setattr(editbooks, "get_temp_dir", lambda: str(temp_dir))
+
+    editbooks._discard_failed_upload(SimpleNamespace(file_path=str(library_file), cover=None))
+
+    assert library_file.exists()
