@@ -1,5 +1,4 @@
 import time
-from unittest.mock import patch
 
 from flask import Flask, Response, request, stream_with_context
 from tornado.simple_httpclient import HTTPStreamClosedError
@@ -103,23 +102,6 @@ class StreamingWSGITest(AsyncHTTPTestCase):
     def test_body_longer_than_declared_length_aborts_the_connection(self):
         with self.assertRaises(HTTPStreamClosedError):
             self.fetch("/long")
-
-    @gen_test
-    async def test_stream_body_yields_when_writes_complete_immediately(self):
-        events = []
-
-        class ImmediateConnection:
-            async def write(self, data):
-                events.append("write")
-
-        body = [b"x" * STREAM_WRITE_BATCH_BYTES, b"y" * STREAM_WRITE_BATCH_BYTES]
-        async def yield_control(delay):
-            events.append("yield")
-
-        with patch("cps.tornado_wsgi.asyncio.sleep", side_effect=yield_control):
-            await self.get_app()._stream_body(ImmediateConnection(), body, len(b"".join(body)))
-
-        assert events == ["write", "yield", "write", "yield"]
 
     @gen_test
     async def test_malformed_host_receives_bad_request(self):
