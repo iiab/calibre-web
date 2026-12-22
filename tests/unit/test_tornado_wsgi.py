@@ -1,11 +1,25 @@
 import time
 from unittest.mock import patch
 
+from flask import Flask, Response, request, stream_with_context
 from tornado.simple_httpclient import HTTPStreamClosedError
 from tornado.tcpclient import TCPClient
 from tornado.testing import AsyncHTTPTestCase, gen_test
 
 from cps.tornado_wsgi import STREAM_WRITE_BATCH_BYTES, MyWSGIContainer
+
+
+flask_app = Flask(__name__)
+
+
+@flask_app.route("/context")
+def flask_context():
+    @stream_with_context
+    def body():
+        yield request.path.encode()
+        yield request.path.encode()
+
+    return Response(body(), headers={"Content-Length": "16"})
 
 
 class StreamingWSGITest(AsyncHTTPTestCase):
@@ -15,6 +29,8 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
     def wsgi_app(self, environ, start_response):
         path = environ["PATH_INFO"]
+        if path == "/context":
+            return flask_app.wsgi_app(environ, start_response)
         if path == "/exact":
             start_response("200 OK", [("Content-Length", str(self.declared_length))])
             return self.chunks(self.body)
@@ -73,6 +89,11 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert response.code == 200
         assert response.body == b"hello"
+
+    def test_flask_streaming_context_is_preserved_for_every_chunk(self):
+        fetched = self.fetch("/context")
+
+        assert fetched.body == b"/context/context"
 
     def test_write_callable_data_precedes_the_body(self):
         response = self.fetch("/write")

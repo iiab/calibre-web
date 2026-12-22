@@ -1863,6 +1863,14 @@ def read_book(book_id, book_format):
                         if file_in_dir.lower() == expected_name:
                             absolute_video_file_path = os.path.join(folder, file_in_dir)
                             break
+                    if not absolute_video_file_path:
+                        matching_files = [
+                            file_in_dir for file_in_dir in os.listdir(folder)
+                            if os.path.isfile(os.path.join(folder, file_in_dir))
+                            and os.path.splitext(file_in_dir)[1].lower() == "." + fileExt
+                        ]
+                        if len(matching_files) == 1:
+                            absolute_video_file_path = os.path.join(folder, matching_files[0])
 
                 if not absolute_video_file_path:
                     log.error(f"No {fileExt} file found for book {book_id} in {book.path}")

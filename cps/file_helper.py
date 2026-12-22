@@ -54,20 +54,16 @@ def _instance_key():
 def get_temp_dir():
     base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
     tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(_instance_key()))
-    if not os.path.isdir(tmp_dir):
-        os.makedirs(tmp_dir)
+    os.makedirs(tmp_dir, exist_ok=True)
     return tmp_dir
 
 
 def _disk_export_dir():
-    # Persistent disk location for copies too large for tmpfs: next to the settings file, never the source tree or RAM
-    from . import cli_param, constants
+    # Persistent disk location for copies too large for tmpfs: next to the settings file
+    from . import cli_param
     if not cli_param.settings_path:
         return None
     base = os.path.dirname(os.path.abspath(cli_param.settings_path))
-    source_tree = os.path.abspath(constants.BASE_DIR)
-    if base == source_tree or base.startswith(source_tree + os.sep):
-        return None
     return os.path.join(base, "calibre_web_metadata_export", "instance_{}".format(_instance_key()))
 
 
@@ -75,8 +71,7 @@ def get_disk_temp_dir():
     tmp_dir = _disk_export_dir()
     if tmp_dir is None:
         return None
-    if not os.path.isdir(tmp_dir):
-        os.makedirs(tmp_dir)
+    os.makedirs(tmp_dir, exist_ok=True)
     return tmp_dir
 
 
@@ -96,7 +91,11 @@ def del_temp_dir():
     for name in os.listdir(disk_dir):
         path = os.path.join(disk_dir, name)
         try:
-            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+            if os.path.getmtime(path) >= cutoff:
+                continue
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
                 os.remove(path)
         except OSError as ex:
             log.warning('Failed to remove export %s: %s', path, ex)

@@ -963,10 +963,17 @@ def save_cover(img, book_path):
 
     if config.config_use_google_drive:
         tmp_dir = get_temp_dir()
-        ret, message = save_cover_from_filestorage(tmp_dir, "uploaded_cover.jpg", img)
+        temporary_cover = str(uuid4()) + ".jpg"
+        ret, message = save_cover_from_filestorage(tmp_dir, temporary_cover, img)
         if ret is True:
-            gd.uploadFileToEbooksFolder(os.path.join(book_path, 'cover.jpg').replace("\\", "/"),
-                                        os.path.join(tmp_dir, "uploaded_cover.jpg"))
+            try:
+                gd.uploadFileToEbooksFolder(os.path.join(book_path, 'cover.jpg').replace("\\", "/"),
+                                            os.path.join(tmp_dir, temporary_cover))
+            finally:
+                try:
+                    os.remove(os.path.join(tmp_dir, temporary_cover))
+                except OSError as ex:
+                    log.warning('Failed to remove temporary cover %s: %s', temporary_cover, ex)
             log.info("Cover is saved on Google Drive")
             return True, None
         else:
@@ -1029,9 +1036,8 @@ def do_download_file(book, book_format, client, data, headers):
         if edit_dir is None:
             return _no_proxy_buffering(gd.do_gdrive_download(df, headers))
         output_path = os.path.join(config.config_calibre_dir, book.path)
-        if not os.path.exists(output_path):
-            os.makedirs(output_path)
-        source_path = os.path.join(output_path, book_name + "." + book_format)
+        os.makedirs(output_path, exist_ok=True)
+        source_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
         gd.downloadFile(book.path, book_name + "." + book_format, source_path)
         staged_paths.append(source_path)
         source_dir = output_path

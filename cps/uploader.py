@@ -19,12 +19,12 @@
 # import json
 import datetime
 import os
-import hashlib
 import subprocess
 from contextlib import closing
 # import shlex
 import shutil
 import sqlite3
+from uuid import uuid4
 from flask_babel import gettext as _
 
 from . import logger, comic, isoLanguages
@@ -400,8 +400,7 @@ def upload(uploadfile, rar_excecutable):
 
     filename = uploadfile.filename
     filename_root, file_extension = os.path.splitext(filename)
-    md5 = hashlib.md5(filename.encode('utf-8')).hexdigest()  # nosec
-    tmp_file_path = os.path.join(tmp_dir, md5)
+    tmp_file_path = os.path.join(tmp_dir, str(uuid4()))
     log.debug("Temporary file: %s", tmp_file_path)
     uploadfile.save(tmp_file_path)
     return process(tmp_file_path, filename_root, file_extension, rar_excecutable)

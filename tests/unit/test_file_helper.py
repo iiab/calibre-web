@@ -13,20 +13,26 @@ def test_del_temp_dir_removes_ram_dir_and_only_old_disk_exports(tmp_path, monkey
     export_dir = file_helper.get_disk_temp_dir()
     old_export = os.path.join(export_dir, "old.epub")
     fresh_export = os.path.join(export_dir, "fresh.epub")
+    old_export_dir = os.path.join(export_dir, "old-work")
     with open(old_export, "wb") as f:
         f.write(b"old")
     with open(fresh_export, "wb") as f:
         f.write(b"fresh")
+    os.mkdir(old_export_dir)
     os.utime(old_export, (0, 0))
+    os.utime(old_export_dir, (0, 0))
 
     file_helper.del_temp_dir()
 
     assert not ram_dir.exists()
     assert not os.path.exists(old_export)
+    assert not os.path.exists(old_export_dir)
     assert os.path.exists(fresh_export)
 
 
-def test_disk_export_dir_is_unavailable_inside_source_tree(monkeypatch):
+def test_disk_export_dir_is_available_inside_source_tree(monkeypatch):
     monkeypatch.setattr(cli_param, "settings_path", os.path.join(constants.BASE_DIR, "app.db"))
+    monkeypatch.setattr(config, "config_calibre_dir", os.path.join(constants.BASE_DIR, "library"), raising=False)
+    monkeypatch.setattr(config, "config_port", 8083, raising=False)
 
-    assert file_helper.get_disk_temp_dir() is None
+    assert file_helper._disk_export_dir().startswith(constants.BASE_DIR)
