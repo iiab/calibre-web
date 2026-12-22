@@ -58,28 +58,36 @@ def get_temp_dir():
     return tmp_dir
 
 
-def _disk_export_dir():
+def _disk_dir(folder_name):
     # Persistent disk location for copies too large for tmpfs: next to the settings file
     from . import cli_param
     if not cli_param.settings_path:
         return None
     base = os.path.dirname(os.path.abspath(cli_param.settings_path))
-    return os.path.join(base, "calibre_web_metadata_export", "instance_{}".format(_instance_key()))
+    return os.path.join(base, folder_name, "instance_{}".format(_instance_key()))
 
 
-def get_disk_temp_dir():
-    tmp_dir = _disk_export_dir()
+def _ensure_disk_dir(folder_name):
+    tmp_dir = _disk_dir(folder_name)
     if tmp_dir is None:
         return None
     os.makedirs(tmp_dir, exist_ok=True)
     return tmp_dir
 
 
+def get_disk_temp_dir():
+    return _ensure_disk_dir("calibre_web_metadata_export")
+
+
+def get_disk_upload_dir():
+    return _ensure_disk_dir("calibre_web_uploads")
+
+
 def get_upload_spool_dir(size):
     # Same split as metadata edits: small uploads stay in the temp dir, larger ones go to disk
     if size <= constants.UPLOAD_TMPFS_MAX_BYTES:
         return get_temp_dir()
-    disk_dir = get_disk_temp_dir()
+    disk_dir = get_disk_upload_dir()
     if disk_dir is None:
         log.info('No disk location for a %d byte upload; spooling to the temp dir', size)
         return get_temp_dir()
@@ -88,7 +96,7 @@ def get_upload_spool_dir(size):
 
 # Files younger than this may still be in use by an upload or download
 TEMP_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
-DISK_EXPORT_MAX_AGE_SECONDS = 60 * 60
+DISK_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 
 def del_temp_dir():
@@ -106,12 +114,16 @@ def del_temp_dir():
         except OSError as ex:
             log.warning('Failed to remove temp file %s: %s', path, ex)
 
-    disk_dir = _disk_export_dir()
-    if disk_dir is None or not os.path.isdir(disk_dir):
+    for disk_dir in (_disk_dir("calibre_web_metadata_export"), _disk_dir("calibre_web_uploads")):
+        _remove_older_than(disk_dir, DISK_MAX_AGE_SECONDS)
+
+
+def _remove_older_than(directory, max_age_seconds):
+    if directory is None or not os.path.isdir(directory):
         return
-    cutoff = time.time() - DISK_EXPORT_MAX_AGE_SECONDS
-    for name in os.listdir(disk_dir):
-        path = os.path.join(disk_dir, name)
+    cutoff = time.time() - max_age_seconds
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
         try:
             if os.path.getmtime(path) >= cutoff:
                 continue
@@ -120,7 +132,7 @@ def del_temp_dir():
             else:
                 os.remove(path)
         except OSError as ex:
-            log.warning('Failed to remove export %s: %s', path, ex)
+            log.warning('Failed to remove disk temp file %s: %s', path, ex)
 
 
 def validate_mime_type(file_buffer, allowed_extensions):
