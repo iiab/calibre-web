@@ -23,7 +23,6 @@ import zipfile
 import mimetypes
 import hashlib
 import time
-from io import BytesIO
 
 from . import constants, logger
 
@@ -83,13 +82,13 @@ def get_disk_upload_dir():
     return _ensure_disk_dir("calibre_web_uploads")
 
 
-def get_upload_spool_dir(size):
+def get_upload_spool_dir(size: int | None):
     # Same split as metadata edits: small uploads stay in the temp dir, larger ones go to disk
-    if size <= constants.UPLOAD_TMPFS_MAX_BYTES:
+    if size is not None and size <= constants.UPLOAD_TMPFS_MAX_BYTES:
         return get_temp_dir()
     disk_dir = get_disk_upload_dir()
     if disk_dir is None:
-        log.info('No disk location for a %d byte upload; spooling to the temp dir', size)
+        log.info('No disk location for a %s byte upload; spooling to the temp dir', size)
         return get_temp_dir()
     return disk_dir
 
@@ -97,6 +96,7 @@ def get_upload_spool_dir(size):
 # Files younger than this may still be in use by an upload or download
 TEMP_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
 DISK_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+MIME_SNIFF_BYTES = 64 * 1024
 
 
 def del_temp_dir():
@@ -146,18 +146,19 @@ def validate_mime_type(file_buffer, allowed_extensions):
             allowed_mimetypes.append(get_mimetype("." + x))
         except KeyError:
             log.error("Unkown mimetype for Extension: {}".format(x))
-    tmp_mime_type = mime.from_buffer(file_buffer.read())
+    tmp_mime_type = mime.from_buffer(file_buffer.read(MIME_SNIFF_BYTES))
     file_buffer.seek(0)
     if any(mime_type in tmp_mime_type for mime_type in allowed_mimetypes):
         return True
     # Some epubs show up as zip mimetypes
     elif "zip" in tmp_mime_type:
         try:
-            with zipfile.ZipFile(BytesIO(file_buffer.read()), 'r') as epub:
-                file_buffer.seek(0)
+            with zipfile.ZipFile(file_buffer, 'r') as epub:
                 if "mimetype" in epub.namelist():
                     return True
-        except:
+        except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile):
+            pass
+        finally:
             file_buffer.seek(0)
     log.error("Mimetype '{}' not found in allowed types".format(tmp_mime_type))
     return False

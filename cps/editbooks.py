@@ -49,7 +49,7 @@ from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .multipart_stream import move_upload
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
-from .file_helper import validate_mime_type, get_temp_dir
+from .file_helper import validate_mime_type, get_temp_dir, get_disk_upload_dir
 from .usermanagement import user_login_required, login_required_if_no_ano
 from .string_helper import strip_whitespaces
 
@@ -1233,9 +1233,12 @@ def _discard_failed_upload(meta):
     # Only files still in the temp dir: a book that was moved into the library must be kept
     if meta is None:
         return
-    tmp_dir = os.path.abspath(get_temp_dir())
+    allowed_dirs = {os.path.abspath(get_temp_dir())}
+    disk_upload_dir = get_disk_upload_dir()
+    if disk_upload_dir:
+        allowed_dirs.add(os.path.abspath(disk_upload_dir))
     for path in (meta.file_path, meta.cover):
-        if not path or os.path.dirname(os.path.abspath(path)) != tmp_dir or not os.path.isfile(path):
+        if not path or os.path.dirname(os.path.abspath(path)) not in allowed_dirs or not os.path.isfile(path):
             continue
         try:
             os.remove(path)

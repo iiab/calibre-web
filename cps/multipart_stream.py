@@ -50,6 +50,7 @@ class MultipartStreamParser:
         self._part_path: str | None = None
         self._part_file = None
         self._part_value = bytearray()
+        self._form_memory_bytes = 0
 
     def feed(self, data: bytes) -> None:
         self._buffer += data
@@ -83,21 +84,40 @@ class MultipartStreamParser:
         return self._read_headers()
 
     def _scan_for_delimiter(self) -> bool:
-        index = self._buffer.find(self._delimiter)
-        if index < 0:
-            # Keep a tail that could be the start of a delimiter split across chunks
-            safe = len(self._buffer) - (len(self._delimiter) - 1)
-            if safe > 0:
+        while True:
+            index = self._buffer.find(self._delimiter)
+            if index < 0:
+                # Keep a tail that could be the start of a delimiter split across chunks
+                safe = len(self._buffer) - (len(self._delimiter) - 1)
+                if safe > 0:
+                    if self._state == _BODY:
+                        self._write_part(bytes(self._buffer[:safe]))
+                    del self._buffer[:safe]
+                return False
+
+            delimiter_end = index + len(self._delimiter)
+            if len(self._buffer) < delimiter_end + 2:
+                if index > 0:
+                    if self._state == _BODY:
+                        self._write_part(bytes(self._buffer[:index]))
+                    del self._buffer[:index]
+                return False
+
+            marker = bytes(self._buffer[delimiter_end:delimiter_end + 2])
+            if marker not in (b"--", b"\r\n"):
+                # A boundary-looking byte sequence in file data is not a delimiter unless
+                # it is followed by a valid closing or part separator marker.
                 if self._state == _BODY:
-                    self._write_part(bytes(self._buffer[:safe]))
-                del self._buffer[:safe]
-            return False
-        if self._state == _BODY:
-            self._write_part(bytes(self._buffer[:index]))
-            self._finish_part()
-        del self._buffer[:index + len(self._delimiter)]
-        self._state = _AFTER_DELIMITER
-        return True
+                    self._write_part(bytes(self._buffer[:index + 1]))
+                del self._buffer[:index + 1]
+                continue
+
+            if self._state == _BODY:
+                self._write_part(bytes(self._buffer[:index]))
+                self._finish_part()
+            del self._buffer[:delimiter_end]
+            self._state = _AFTER_DELIMITER
+            return True
 
     def _read_after_delimiter(self) -> bool:
         if len(self._buffer) < 2:
@@ -153,14 +173,19 @@ class MultipartStreamParser:
         if self._part_file is not None:
             self._part_file.write(data)
             return
-        self._part_value += data
-        if len(self._part_value) > MAX_FORM_MEMORY_BYTES:
+        if len(self._part_value) + len(data) > MAX_FORM_MEMORY_BYTES:
             raise UploadLimitExceeded("Multipart form field is too large")
+        if self._form_memory_bytes + len(data) > MAX_FORM_MEMORY_BYTES:
+            raise UploadLimitExceeded("Multipart form fields are too large")
+        self._part_value += data
+        self._form_memory_bytes += len(data)
 
     def _finish_part(self) -> None:
         if self._part_file is not None:
             self._part_file.close()
             self._part_file = None
+            assert self._part_path is not None
+            assert self._part_filename is not None
             upload = StreamedUpload(self._part_path, self._part_filename, self._part_name,
                                     self._part_content_type)
             self._files.add(self._part_name, upload)

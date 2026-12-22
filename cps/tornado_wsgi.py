@@ -273,7 +273,7 @@ class MultipartUploadHandler(RequestHandler):
 class UploadRoutingApplication(Application):
     # Multipart POSTs are parsed as they arrive; every other request keeps the buffered WSGI path.
     # spool_dir_for_size maps a request's Content-Length to the directory its file parts are written to.
-    def __init__(self, container: MyWSGIContainer, spool_dir_for_size: Callable[[int], str]) -> None:
+    def __init__(self, container: MyWSGIContainer, spool_dir_for_size: Callable[[int | None], str]) -> None:
         self.container = container
         self.spool_dir_for_size = spool_dir_for_size
         super().__init__([(r".*", FallbackHandler, {"fallback": container})])
@@ -283,7 +283,8 @@ class UploadRoutingApplication(Application):
         _, params = parse_options_header(content_type)
         boundary = params.get("boundary")
         if request.method == "POST" and content_type.lower().startswith("multipart/form-data") and boundary:
-            size = int(request.headers.get("Content-Length", 0))
+            content_length = request.headers.get("Content-Length")
+            size = int(content_length) if content_length is not None else None
             return self.get_handler_delegate(request, MultipartUploadHandler,
                                              {"container": self.container, "boundary": boundary,
                                               "spool_dir": self.spool_dir_for_size(size)})

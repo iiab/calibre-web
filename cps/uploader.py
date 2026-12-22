@@ -31,7 +31,7 @@ from . import logger, comic, isoLanguages
 from .constants import BookMeta, XKLB_DB_FILE
 from .helper import split_authors
 from .file_helper import get_temp_dir
-from .multipart_stream import move_upload
+from .multipart_stream import StreamedUpload, move_upload
 from .string_helper import strip_whitespaces
 
 log = logger.create()
@@ -397,7 +397,7 @@ def get_magick_version():
 
 
 def upload(uploadfile, rar_excecutable):
-    tmp_dir = get_temp_dir()
+    tmp_dir = os.path.dirname(uploadfile.path) if isinstance(uploadfile, StreamedUpload) else get_temp_dir()
 
     filename = uploadfile.filename
     filename_root, file_extension = os.path.splitext(filename)

@@ -4,10 +4,16 @@ import tempfile
 
 import pytest
 from flask import Flask, Response, request
+from tornado.httputil import HTTPHeaders, HTTPServerRequest
 from tornado.testing import AsyncHTTPTestCase
 
-from cps.multipart_stream import (MultipartStreamParser, PreparsedFormRequest, UploadLimitExceeded,
-                                  move_upload)
+from cps.multipart_stream import (
+    MultipartStreamParser,
+    PreparsedFormRequest,
+    StreamedUpload,
+    UploadLimitExceeded,
+    move_upload,
+)
 from cps.tornado_wsgi import MyWSGIContainer, UploadRoutingApplication
 
 BOUNDARY = "XBOUNDARY"
@@ -16,7 +22,7 @@ FIELD_VALUE = "Hello w\u00f6rld"
 FILE_BYTES = b"first line\r\n--XBOUNDAR-not-a-delimiter\r\nlast line" + bytes(range(256)) * 200
 
 
-def build_body():
+def build_body(file_bytes=FILE_BYTES):
     return (
         b"--XBOUNDARY\r\n"
         b'Content-Disposition: form-data; name="title"\r\n'
@@ -26,7 +32,7 @@ def build_body():
         b'Content-Disposition: form-data; name="btn-upload"; filename="a.epub"\r\n'
         b"Content-Type: application/epub+zip\r\n"
         b"\r\n"
-        + FILE_BYTES + b"\r\n"
+        + file_bytes + b"\r\n"
         b"--XBOUNDARY--\r\n"
     )
 
@@ -86,6 +92,28 @@ def test_text_field_at_the_werkzeug_default_size_is_accepted(tmp_path):
     assert len(form["big"]) == 500_000
 
 
+def test_total_text_field_memory_is_limited(tmp_path):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+
+    with pytest.raises(UploadLimitExceeded):
+        parser.feed(field_part("first", b"x" * 300_000)
+                    + field_part("second", b"y" * 200_001)
+                    + b"--XBOUNDARY--\r\n")
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 4096])
+def test_boundary_prefix_in_file_data_is_not_treated_as_a_delimiter(tmp_path, chunk_size):
+    file_bytes = b"before\r\n--XBOUNDARY-not-a-delimiter\nafter"
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    body = build_body(file_bytes)
+    for offset in range(0, len(body), chunk_size):
+        parser.feed(body[offset:offset + chunk_size])
+
+    _form, files = parser.finish()
+
+    assert files["btn-upload"].stream.read() == file_bytes
+
+
 def test_move_upload_renames_the_spooled_file_into_place(tmp_path):
     parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
     parser.feed(build_body())
@@ -99,6 +127,26 @@ def test_move_upload_renames_the_spooled_file_into_place(tmp_path):
     assert [name for name in os.listdir(tmp_path) if name.startswith("upload-")] == []
 
 
+def test_uploader_moves_streamed_upload_within_the_spool_directory(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from cps import uploader
+
+    source = tmp_path / "upload-source"
+    source.write_bytes(b"book")
+    upload = StreamedUpload(str(source), "book.epub", "book", "application/epub+zip")
+    monkeypatch.setattr(uploader, "get_temp_dir", lambda: pytest.fail("RAM temp dir should not be used"))
+    monkeypatch.setattr(uploader, "process",
+                        lambda path, filename, extension, rar_executable: SimpleNamespace(file_path=path))
+
+    meta = uploader.upload(upload, None)
+
+    assert os.path.dirname(meta.file_path) == str(tmp_path)
+    with open(meta.file_path, "rb") as moved:
+        assert moved.read() == b"book"
+    assert not source.exists()
+
+
 def test_discard_removes_files_that_were_not_moved(tmp_path):
     parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
     parser.feed(build_body())
@@ -107,6 +155,29 @@ def test_discard_removes_files_that_were_not_moved(tmp_path):
     parser.discard()
 
     assert os.listdir(tmp_path) == []
+
+
+def test_unknown_content_length_is_routed_to_disk_spooling(tmp_path):
+    selected_sizes = []
+    application = UploadRoutingApplication(
+        MyWSGIContainer(flask_app.wsgi_app),
+        lambda size: selected_sizes.append(size) or str(tmp_path),
+    )
+    request = HTTPServerRequest(
+        method="POST",
+        uri="/upload",
+        version="HTTP/1.1",
+        headers=HTTPHeaders({
+            "Host": "localhost",
+            "Content-Type": "multipart/form-data; boundary=XBOUNDARY",
+            "Transfer-Encoding": "chunked",
+        }),
+        body=b"",
+    )
+
+    application.find_handler(request)
+
+    assert selected_sizes == [None]
 
 
 flask_app = Flask(__name__)
