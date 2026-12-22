@@ -250,9 +250,3 @@ def guest_user(ub_session):
 def task_user(ub_session, user_name):
     """The user who asked for the task, or Guest if that account was renamed or deleted since"""
     return ub_session.query(ub.User).filter(ub.User.name == user_name).first() or guest_user(ub_session)
-
-
-def lb_address(url):
-    """The address as lb-wrapper takes it: an older lb-wrapper, which stays installed until the
-    calibre-web role is installed again, places it between single quotes"""
-    return url.replace("'", "%27")

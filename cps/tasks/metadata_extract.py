@@ -87,8 +87,7 @@ class TaskMetadataExtract(CalibreTask):
             rows = conn.execute(query).fetchall()
             requested_urls = {}
             for path, duration, live_status in rows:
-                # An address with a single quote is listed as unavailable: see lb_address()
-                if duration is not None and duration > 0 and "'" not in path:
+                if duration is not None and duration > 0:
                     requested_urls[path] = {"duration": duration, "live_status": live_status}
                 else:
                     self.unavailable.append(path)
