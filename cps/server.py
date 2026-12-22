@@ -288,6 +288,10 @@ class WebServer(object):
             self.wsgiserver = IOLoop.current()
             self.wsgiserver.start()
             # wait for stop signal
+            if self.restart:
+                self.wsgiserver.asyncio_loop.run_until_complete(
+                    self.wsgiserver.asyncio_loop.shutdown_default_executor()
+                )
             self.wsgiserver.close(True)
         finally:
             if self.unix_socket_file:

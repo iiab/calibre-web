@@ -21,6 +21,7 @@ import errno
 import io
 import os
 import shutil
+from typing import Any, BinaryIO, Iterator
 from uuid import uuid4
 
 from flask import Request
@@ -42,10 +43,34 @@ class UploadLimitExceeded(ValueError):
     pass
 
 
+class _LazyFile:
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._file: BinaryIO | None = None
+
+    def _open(self) -> BinaryIO:
+        if self._file is None:
+            self._file = open(self._path, "rb")
+        return self._file
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._open(), name)
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter(self._open())
+
+    def __next__(self) -> bytes:
+        return next(self._open())
+
+
 class StreamedUpload(FileStorage):
     # A file part already written to disk; `path` lets move_upload rename it instead of copying it
     def __init__(self, path: str, filename: str, name: str, content_type: str | None) -> None:
-        super().__init__(stream=open(path, "rb"), filename=filename, name=name, content_type=content_type)
+        super().__init__(stream=_LazyFile(path), filename=filename, name=name, content_type=content_type)
         self.path = path
 
 
@@ -68,7 +93,6 @@ class MultipartStreamParser:
         self._part_filename: str | None = None
         self._part_content_type: str | None = None
         self._part_path: str | None = None
-        self._part_file = None
         self._part_value = bytearray()
         self._form_memory_bytes = 0
 
@@ -86,11 +110,9 @@ class MultipartStreamParser:
 
     def discard(self) -> None:
         # Removes every file this parser created that wasn't moved away by move_upload
-        if self._part_file is not None:
-            self._part_file.close()
-            self._part_file = None
         for _name, upload in self._files.items(multi=True):
-            upload.stream.close()
+            with contextlib.suppress(OSError):
+                upload.stream.close()
         for path in self._created_paths:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(path)
@@ -187,19 +209,15 @@ class MultipartStreamParser:
                 raise UploadLimitExceeded("Too many multipart file parts")
             self._part_path = os.path.join(self._spool_dir, "upload-" + uuid4().hex)
             self._created_paths.append(self._part_path)
-            self._part_file = None
         else:
             self._part_value = bytearray()
         self._state = _BODY
 
     def _write_part(self, data: bytes) -> None:
-        if self._part_file is not None:
-            self._part_file.write(data)
-            return
         if self._part_filename is not None:
             assert self._part_path is not None
-            self._part_file = open(self._part_path, "wb")
-            self._part_file.write(data)
+            with open(self._part_path, "ab") as part_file:
+                part_file.write(data)
             return
         if len(self._part_value) + len(data) > MAX_FORM_MEMORY_BYTES:
             raise UploadLimitExceeded("Multipart form field is too large")
@@ -210,12 +228,10 @@ class MultipartStreamParser:
 
     def _finish_part(self) -> None:
         if self._part_filename is not None:
-            if self._part_file is not None:
-                self._part_file.close()
-                self._part_file = None
             assert self._part_path is not None
             if not os.path.exists(self._part_path):
-                open(self._part_path, "wb").close()
+                with open(self._part_path, "wb"):
+                    pass
             upload = StreamedUpload(self._part_path, self._part_filename, self._part_name,
                                     self._part_content_type)
             self._files.add(self._part_name, upload)

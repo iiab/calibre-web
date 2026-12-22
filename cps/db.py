@@ -662,9 +662,11 @@ class CalibreDB:
         return True, db_change
 
     def teardown(self, exception):
-        ctx = g.get("lib_sql")
+        ctx = g.pop("lib_sql", None)
         if ctx:
-            ctx.close()
+            engine = ctx.get_bind()
+            ctx.remove()
+            engine.dispose()
 
     @property
     def session(self):

@@ -54,6 +54,16 @@ class StreamingWSGITest(AsyncHTTPTestCase):
         if path == "/fast":
             start_response("200 OK", [("Content-Length", "4")])
             return iter([b"fast"])
+        if path == "/mutating":
+            with self.mutating_lock:
+                self.mutating_active += 1
+                self.mutating_max = max(self.mutating_max, self.mutating_active)
+            self.mutating_started.set()
+            self.mutating_release.wait()
+            with self.mutating_lock:
+                self.mutating_active -= 1
+            start_response("200 OK", [("Content-Length", "2")])
+            return iter([b"ok"])
         if path == "/write":
             write = start_response("200 OK", [("Content-Length", "18")])
             def write_body():
@@ -127,6 +137,11 @@ class StreamingWSGITest(AsyncHTTPTestCase):
         self.iterator_thread = None
         self.app_thread = None
         self.body_thread = None
+        self.mutating_lock = threading.Lock()
+        self.mutating_started = threading.Event()
+        self.mutating_release = threading.Event()
+        self.mutating_active = 0
+        self.mutating_max = 0
         return MyWSGIContainer(self.wsgi_app)
 
     def test_body_matching_declared_length_is_streamed_in_full(self):
@@ -262,6 +277,21 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert fast.body == b"fast"
         assert slow_response.body == b"slow"
+
+    @gen_test
+    async def test_state_changing_app_calls_are_serialized(self):
+        first = self.http_client.fetch(self.get_url("/mutating"), method="POST", body=b"")
+        await gen.sleep(0.05)
+        assert self.mutating_started.is_set()
+
+        second = self.http_client.fetch(self.get_url("/mutating"), method="POST", body=b"")
+        await gen.sleep(0.05)
+        assert self.mutating_max == 1
+
+        self.mutating_release.set()
+        first_response, second_response = await gen.multi([first, second])
+        assert first_response.body == b"ok"
+        assert second_response.body == b"ok"
 
 
 class CustomExecutorStreamingWSGITest(AsyncHTTPTestCase):

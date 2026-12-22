@@ -365,6 +365,10 @@ def edit_book_read_status(book_id, read_status=None):
             update_read_book(book)
             ub.session.add(book)
             ub.session_commit("Book {} readbit toggled".format(book_id))
+        except OperationalError as ex:
+            ub.session.rollback()
+            log.error_or_exception(ex)
+            return _("Read status could not set: %(error)s", error=ex.orig)
         else:
             log.info("Book {} readbit toggled".format(book_id))
     else:
@@ -1055,22 +1059,22 @@ def do_download_file(book, book_format, client, data, headers):
             abort(404)
         if edit_dir is None:
             return _no_proxy_buffering(gd.do_gdrive_download(df, headers))
-        output_path = os.path.join(config.config_calibre_dir, book.path)
+        output_path = get_temp_dir()
         os.makedirs(output_path, exist_ok=True)
-        source_path = os.path.join(output_path, data.name + "." + book_format)
+        source_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
         staged_paths.append(source_path)
         try:
             with _gdrive_download_locks[book.id]:
                 gd.downloadFile(book.path, book_name + "." + book_format, source_path)
                 edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
-            if edited_dir is None:
-                fallback_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
-                os.replace(source_path, fallback_path)
-                staged_paths[0] = fallback_path
-                source_path = fallback_path
-            else:
-                _remove_staged_files([source_path])
-                staged_paths.remove(source_path)
+                if edited_dir is None:
+                    fallback_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
+                    os.replace(source_path, fallback_path)
+                    staged_paths[0] = fallback_path
+                    source_path = fallback_path
+                else:
+                    _remove_staged_files([source_path])
+                    staged_paths.remove(source_path)
         except BaseException:
             _remove_staged_files(staged_paths)
             raise

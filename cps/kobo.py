@@ -41,7 +41,7 @@ from .cw_login import current_user
 from werkzeug.datastructures import Headers
 from sqlalchemy import func
 from sqlalchemy.sql.expression import and_, or_
-from sqlalchemy.exc import IntegrityError, StatementError
+from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
 from . import config, logger, kobo_auth, db, calibre_db, helper, shelf as shelf_lib, ub, csrf, kobo_sync_status
 from . import isoLanguages, limiter
@@ -878,6 +878,9 @@ def get_or_create_reading_state(book_id):
             book_read.kobo_reading_state = kobo_reading_state
             ub.session.add(book_read)
             ub.session_commit()
+    except OperationalError as ex:
+        ub.session.rollback()
+        log.error_or_exception(ex)
     return book_read.kobo_reading_state
 
 

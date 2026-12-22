@@ -83,6 +83,7 @@ class MyWSGIContainer(WSGIContainer):
     def __init__(self, wsgi_application, executor=None):
         super().__init__(wsgi_application, executor=executor)
         self.body_executor = ThreadPoolExecutor(thread_name_prefix="wsgi-body")
+        self.state_change_lock = asyncio.Lock()
         if executor is None:
             # Use asyncio's default ThreadPoolExecutor instead of the base
             # class's synchronous DummyExecutor so requests do not block the
@@ -141,7 +142,11 @@ class MyWSGIContainer(WSGIContainer):
         status_code: int | None = None
         headers_sent = False
         try:
-            app_response = await run(self.wsgi_application, environ, start_response)
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                async with self.state_change_lock:
+                    app_response = await run(self.wsgi_application, environ, start_response)
+            else:
+                app_response = await run(self.wsgi_application, environ, start_response)
             body: Iterator[bytes] = await run(iter, app_response)
             body_started = False
             first_data = b""

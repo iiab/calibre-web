@@ -20,6 +20,21 @@ def test_del_temp_dir_removes_old_files(tmp_path, monkeypatch):
     assert not old_file.exists()
 
 
+def test_del_temp_dir_removes_old_files_from_previous_instances(tmp_path, monkeypatch):
+    current_dir = tmp_path / "instance_current"
+    previous_dir = tmp_path / "instance_previous"
+    current_dir.mkdir()
+    previous_dir.mkdir()
+    old_file = previous_dir / "old-upload"
+    old_file.write_bytes(b"old")
+    os.utime(old_file, (0, 0))
+    monkeypatch.setattr(file_helper, "get_temp_dir", lambda: str(current_dir))
+
+    file_helper.del_temp_dir()
+
+    assert not old_file.exists()
+
+
 def test_uploads_always_use_tmpdir(monkeypatch, tmp_path):
     monkeypatch.setattr(file_helper, "get_temp_dir", lambda: str(tmp_path))
 

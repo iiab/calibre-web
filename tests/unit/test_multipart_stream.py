@@ -71,6 +71,38 @@ def test_file_part_is_not_opened_until_body_bytes_arrive(tmp_path):
     assert files["book"].stream.read() == b""
 
 
+def test_finished_file_stream_is_opened_only_when_read(tmp_path, monkeypatch):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    open_calls = []
+    real_open = open
+
+    def tracking_open(*args, **kwargs):
+        open_calls.append(args[0])
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", tracking_open)
+    parser.feed(build_body())
+    _form, files = parser.finish()
+    calls_before_read = len(open_calls)
+
+    assert files["btn-upload"].stream.read() == FILE_BYTES
+    assert len(open_calls) == calls_before_read + 1
+
+
+def test_discard_ignores_upload_close_errors(tmp_path, monkeypatch):
+    parser = MultipartStreamParser(BOUNDARY, str(tmp_path))
+    parser.feed(build_body())
+    _form, files = parser.finish()
+
+    def fail_close():
+        raise OSError("no space left")
+
+    monkeypatch.setattr(files["btn-upload"].stream, "close", fail_close)
+    parser.discard()
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_too_many_file_parts_are_rejected(tmp_path):
     parts = []
     for index in range(101):

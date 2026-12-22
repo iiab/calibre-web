@@ -91,8 +91,45 @@ def test_google_drive_audio_is_streamed_without_local_copy(tmp_path, monkeypatch
     assert result is streamed
 
 
+def test_google_drive_metadata_download_stages_outside_library(tmp_path, monkeypatch):
+    from flask import g
+
+    from cps import app
+
+    library_dir = tmp_path / "library"
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    book = SimpleNamespace(path="author/title (1)", id=1)
+    data = SimpleNamespace(name="book")
+    drive_file = SimpleNamespace()
+
+    monkeypatch.setattr(config, "config_use_google_drive", True, raising=False)
+    monkeypatch.setattr(config, "config_calibre_dir", str(library_dir), raising=False)
+    monkeypatch.setattr(config, "config_embed_metadata", True, raising=False)
+    monkeypatch.setattr(config, "config_binariesdir", "calibre", raising=False)
+    monkeypatch.setattr(helper, "get_temp_dir", lambda: str(temp_dir))
+    monkeypatch.setattr(helper.gd, "getFileFromEbooksFolder", lambda *args: drive_file)
+
+    def download_file(_path, _filename, output):
+        with open(output, "wb") as file:
+            file.write(b"book bytes")
+
+    monkeypatch.setattr(helper.gd, "downloadFile", download_file)
+    monkeypatch.setattr(helper, "_apply_metadata_edit", lambda *args: (None, None))
+
+    with app.test_request_context():
+        g._login_user = SimpleNamespace(name="test")
+        response = helper.do_download_file(book, "epub", None, data, {})
+        body = b"".join(response.response)
+        response.close()
+
+    assert body == b"book bytes"
+    assert list(library_dir.rglob("*")) == []
+
+
 def test_staged_copy_is_removed_when_the_response_body_is_closed(tmp_path):
     from functools import partial
+
     from flask import Flask, make_response, send_from_directory
     from werkzeug.wsgi import ClosingIterator
 

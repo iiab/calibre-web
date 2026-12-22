@@ -69,18 +69,36 @@ MIME_SNIFF_BYTES = 64 * 1024
 
 def del_temp_dir():
     tmp_dir = get_temp_dir()
+    base_tmp_dir = os.path.dirname(tmp_dir)
+    instance_dirs = [tmp_dir]
+    try:
+        instance_dirs.extend(
+            os.path.join(base_tmp_dir, name)
+            for name in os.listdir(base_tmp_dir)
+            if name.startswith("instance_")
+            and os.path.isdir(os.path.join(base_tmp_dir, name))
+            and os.path.join(base_tmp_dir, name) != tmp_dir
+        )
+    except OSError as ex:
+        log.warning('Failed to list temporary instance directories: %s', ex)
     cutoff = time.time() - TEMP_FILE_MAX_AGE_SECONDS
-    for name in os.listdir(tmp_dir):
-        path = os.path.join(tmp_dir, name)
+    for instance_dir in instance_dirs:
         try:
-            if os.path.getmtime(path) >= cutoff:
-                continue
-            if os.path.isdir(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
+            names = os.listdir(instance_dir)
         except OSError as ex:
-            log.warning('Failed to remove temp file %s: %s', path, ex)
+            log.warning('Failed to list temporary files in %s: %s', instance_dir, ex)
+            continue
+        for name in names:
+            path = os.path.join(instance_dir, name)
+            try:
+                if os.path.getmtime(path) >= cutoff:
+                    continue
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except OSError as ex:
+                log.warning('Failed to remove temp file %s: %s', path, ex)
 
 
 def validate_mime_type(file_buffer, allowed_extensions):
