@@ -987,10 +987,13 @@ def _metadata_edit_dir(book_format, size):
         log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', book_format, size)
         return None
     try:
-        return make_dir()
+        edit_dir = make_dir()
     except OSError as ex:
         log.warning('Unable to create metadata temp directory: %s', ex)
         return None
+    if edit_dir is None:
+        log.info('No disk location for a %d byte metadata edit; serving as-is', size)
+    return edit_dir
 
 
 def _apply_metadata_edit(book, book_format, source_path, edit_dir):

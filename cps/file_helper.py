@@ -60,18 +60,21 @@ def get_temp_dir():
 
 
 def _disk_export_dir():
-    # Disk-backed location for copies too large for tmpfs: TMPDIR if set, else the settings file's directory
-    from . import cli_param
-    base = os.environ.get("TMPDIR")
-    if not base and cli_param.settings_path:
-        base = os.path.dirname(os.path.abspath(cli_param.settings_path))
-    if not base:
-        return get_temp_dir()
+    # Persistent disk location for copies too large for tmpfs: next to the settings file, never the source tree or RAM
+    from . import cli_param, constants
+    if not cli_param.settings_path:
+        return None
+    base = os.path.dirname(os.path.abspath(cli_param.settings_path))
+    source_tree = os.path.abspath(constants.BASE_DIR)
+    if base == source_tree or base.startswith(source_tree + os.sep):
+        return None
     return os.path.join(base, "calibre_web_metadata_export", "instance_{}".format(_instance_key()))
 
 
 def get_disk_temp_dir():
     tmp_dir = _disk_export_dir()
+    if tmp_dir is None:
+        return None
     if not os.path.isdir(tmp_dir):
         os.makedirs(tmp_dir)
     return tmp_dir
@@ -87,7 +90,7 @@ def del_temp_dir():
     except OSError as ex:
         log.warning('Failed to remove temp dir: %s', ex)
     disk_dir = _disk_export_dir()
-    if disk_dir == get_temp_dir() or not os.path.isdir(disk_dir):
+    if disk_dir is None or not os.path.isdir(disk_dir):
         return
     cutoff = time.time() - DISK_EXPORT_MAX_AGE_SECONDS
     for name in os.listdir(disk_dir):

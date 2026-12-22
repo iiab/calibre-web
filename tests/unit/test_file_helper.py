@@ -1,13 +1,13 @@
 import os
 
-from cps import config, file_helper
+from cps import cli_param, config, constants, file_helper
 
 
 def test_del_temp_dir_removes_ram_dir_and_only_old_disk_exports(tmp_path, monkeypatch):
     ram_dir = tmp_path / "ram"
     ram_dir.mkdir()
     monkeypatch.setattr(file_helper, "get_temp_dir", lambda: str(ram_dir))
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmpdir"))
+    monkeypatch.setattr(cli_param, "settings_path", str(tmp_path / "app.db"))
     monkeypatch.setattr(config, "config_calibre_dir", str(tmp_path), raising=False)
     monkeypatch.setattr(config, "config_port", 8083, raising=False)
     export_dir = file_helper.get_disk_temp_dir()
@@ -24,3 +24,9 @@ def test_del_temp_dir_removes_ram_dir_and_only_old_disk_exports(tmp_path, monkey
     assert not ram_dir.exists()
     assert not os.path.exists(old_export)
     assert os.path.exists(fresh_export)
+
+
+def test_disk_export_dir_is_unavailable_inside_source_tree(monkeypatch):
+    monkeypatch.setattr(cli_param, "settings_path", os.path.join(constants.BASE_DIR, "app.db"))
+
+    assert file_helper.get_disk_temp_dir() is None
