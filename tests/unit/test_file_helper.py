@@ -6,6 +6,9 @@ from cps import cli_param, config, constants, file_helper
 def test_del_temp_dir_removes_ram_dir_and_only_old_disk_exports(tmp_path, monkeypatch):
     ram_dir = tmp_path / "ram"
     ram_dir.mkdir()
+    old_ram_file = ram_dir / "old-upload"
+    old_ram_file.write_bytes(b"old")
+    os.utime(old_ram_file, (0, 0))
     monkeypatch.setattr(file_helper, "get_temp_dir", lambda: str(ram_dir))
     monkeypatch.setattr(cli_param, "settings_path", str(tmp_path / "app.db"))
     monkeypatch.setattr(config, "config_calibre_dir", str(tmp_path), raising=False)
@@ -24,7 +27,8 @@ def test_del_temp_dir_removes_ram_dir_and_only_old_disk_exports(tmp_path, monkey
 
     file_helper.del_temp_dir()
 
-    assert not ram_dir.exists()
+    assert ram_dir.exists()
+    assert not old_ram_file.exists()
     assert not os.path.exists(old_export)
     assert not os.path.exists(old_export_dir)
     assert os.path.exists(fresh_export)

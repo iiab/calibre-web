@@ -33,6 +33,7 @@ from typing import Callable, Any, Dict, Iterable, Text
 
 # Small body chunks are coalesced into writes of this size to limit per-chunk overhead
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
+WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 1
 
 
 class MyWSGIContainer(WSGIContainer):
@@ -128,7 +129,12 @@ class MyWSGIContainer(WSGIContainer):
             cancelled.set()
             if app_future is not None and not app_future.done():
                 try:
-                    await app_future
+                    await asyncio.wait_for(
+                        asyncio.shield(app_future),
+                        WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    app_log.warning("Timed out waiting for WSGI worker to stop for %s", request.uri)
                 except Exception:
                     pass
             if status_code is not None:

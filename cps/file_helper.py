@@ -75,15 +75,26 @@ def get_disk_temp_dir():
     return tmp_dir
 
 
-# Exports younger than this may still be in use by a running download
+# Files younger than this may still be in use by an upload or download
+TEMP_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
 DISK_EXPORT_MAX_AGE_SECONDS = 60 * 60
 
 
 def del_temp_dir():
-    try:
-        shutil.rmtree(get_temp_dir())
-    except OSError as ex:
-        log.warning('Failed to remove temp dir: %s', ex)
+    ram_dir = get_temp_dir()
+    cutoff = time.time() - TEMP_FILE_MAX_AGE_SECONDS
+    for name in os.listdir(ram_dir):
+        path = os.path.join(ram_dir, name)
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                continue
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove temp file %s: %s', path, ex)
+
     disk_dir = _disk_export_dir()
     if disk_dir is None or not os.path.isdir(disk_dir):
         return

@@ -30,7 +30,7 @@ import requests
 import unidecode
 from uuid import uuid4
 
-from flask import send_from_directory, make_response, abort, url_for, Response, request, after_this_request
+from flask import send_from_directory, make_response, abort, url_for, Response, request
 from flask_babel import gettext as _
 from flask_babel import lazy_gettext as N_
 from flask_babel import get_locale
@@ -1055,21 +1055,27 @@ def do_download_file(book, book_format, client, data, headers):
             filename, download_name = edited_dir, edited_name
             staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
 
-    # Remove the staged copies once the response has been sent so temp and library dirs do not grow unbounded
-    if staged_paths:
-        @after_this_request
-        def _cleanup_staged_downloads(resp):
-            for path in staged_paths:
-                try:
-                    os.remove(path)
-                except OSError as ex:
-                    log.warning('Failed to remove staged download %s: %s', path, ex)
-            return resp
+    staged_downloads_cleaned = False
+
+    def _cleanup_staged_downloads():
+        nonlocal staged_downloads_cleaned
+        if staged_downloads_cleaned:
+            return
+        staged_downloads_cleaned = True
+        for path in staged_paths:
+            try:
+                os.remove(path)
+            except OSError as ex:
+                log.warning('Failed to remove staged download %s: %s', path, ex)
+
     file_path = os.path.join(filename, download_name + "." + book_format)
     if not os.path.isfile(file_path):
         log.error('File not found: %s', file_path)
+        _cleanup_staged_downloads()
         abort(404)
     response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    if staged_paths:
+        response.call_on_close(_cleanup_staged_downloads)
     # ToDo Check headers parameter
     for element in headers:
         response.headers[element[0]] = element[1]

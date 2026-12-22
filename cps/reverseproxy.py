@@ -170,10 +170,14 @@ class ReverseProxied(object):
 
     @property
     def is_proxied(self):
-        from flask import request
+        from flask import has_request_context, request
+        if not has_request_context():
+            return False
         return request.environ.get("CW_IS_PROXIED", False)
 
     @property
     def script_name(self):
-        from flask import request
+        from flask import has_request_context, request
+        if not has_request_context():
+            return "/"
         return request.environ.get("SCRIPT_NAME", "/")
