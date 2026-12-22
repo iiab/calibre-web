@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from cps import cli_param, config_sql
+from cps import app, cli_param, config_sql
 
 
 def test_setting_saved_from_another_thread_can_be_reloaded(tmp_path, monkeypatch):
@@ -33,3 +33,46 @@ def test_setting_saved_from_another_thread_can_be_reloaded(tmp_path, monkeypatch
     cfg.load()
 
     assert cfg.config_calibre_uuid == "saved-from-request"
+
+
+def test_store_calibre_uuid_uses_an_application_context():
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def one_or_none(self):
+            return SimpleNamespace(uuid="stored")
+
+    class FakeCalibreDB:
+        @property
+        def session(self):
+            from flask import g
+            g.get("calibre_session")
+            return FakeSession()
+
+    cfg = config_sql.ConfigSQL()
+    cfg.config_calibre_uuid = "stored"
+    cfg.store_calibre_uuid(FakeCalibreDB(), object())
+
+
+def test_store_calibre_uuid_reuses_an_existing_application_context():
+    from flask import g
+
+    class FakeSession:
+        def query(self, _model):
+            return self
+
+        def one_or_none(self):
+            return SimpleNamespace(uuid="stored")
+
+    class FakeCalibreDB:
+        @property
+        def session(self):
+            assert g._get_current_object() is outer_g
+            return FakeSession()
+
+    cfg = config_sql.ConfigSQL()
+    cfg.config_calibre_uuid = "stored"
+    with app.app_context():
+        outer_g = g._get_current_object()
+        cfg.store_calibre_uuid(FakeCalibreDB(), object())

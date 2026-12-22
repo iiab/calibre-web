@@ -1,10 +1,9 @@
 import asyncio
 import contextvars
+from collections.abc import Iterator
 
 from tornado.wsgi import WSGIContainer
 import tornado
-
-import asyncio
 
 from tornado import httputil
 from tornado.ioloop import IOLoop
@@ -19,20 +18,33 @@ from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY, Upload
 
 # Body bytes are pulled from the app and written to the socket in batches of this size
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
-_END = object()
 
 
-def _pull_body(body: Any, written: list[bytes], limit: int) -> tuple[bytes, bool]:
+def _pull_body(
+    body: Iterator[bytes],
+    written: list[bytes],
+    limit: int,
+    wsgi_state: dict[str, Any] | None = None,
+) -> tuple[bytes, bool]:
     # Runs in a worker thread. Returns about `limit` bytes in order, with write() data ahead of the chunk it preceded.
     out = bytearray()
     while True:
         if written:
             out += b"".join(written)
             written.clear()
-        chunk = next(body, _END)
-        if chunk is _END:
+        try:
+            chunk = next(body)
+        except StopIteration:
+            if written:
+                out += b"".join(written)
+                written.clear()
             return bytes(out), True
+        if written:
+            out += b"".join(written)
+            written.clear()
         out += chunk
+        if wsgi_state is not None and "status" in wsgi_state:
+            return bytes(out), False
         if len(out) >= limit:
             return bytes(out), False
 
@@ -88,11 +100,20 @@ class MyWSGIContainer(WSGIContainer):
         headers_sent = False
         try:
             app_response = await run(self.wsgi_application, environ, start_response)
-            body = iter(app_response)
-            # PEP 3333 allows start_response to be called lazily from the first body chunk, so pull first
-            first_data, body_ended = await run(_pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES)
+            body: Iterator[bytes] = await run(iter, app_response)
+            body_started = False
+            first_data = b""
+            body_ended = False
+
+            # PEP 3333 allows start_response to be called lazily from the first body chunk.
+            if "status" not in wsgi_state:
+                first_data, body_ended = await run(
+                    _pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES, wsgi_state
+                )
+                body_started = True
             if "status" not in wsgi_state:
                 raise RuntimeError("WSGI app did not call start_response")
+
             status_code_str, reason = wsgi_state["status"].split(" ", 1)
             status_code = int(status_code_str)
             headers = list(wsgi_state["headers"])
@@ -116,6 +137,10 @@ class MyWSGIContainer(WSGIContainer):
             headers_sent = True
 
             if body_allowed:
+                if not body_started:
+                    first_data, body_ended = await run(
+                        _pull_body, body, written_chunks, STREAM_WRITE_BATCH_BYTES
+                    )
                 await self._send_body(connection, run, body, written_chunks,
                                       first_data, body_ended, declared_length)
             connection.finish()
