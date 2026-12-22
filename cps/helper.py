@@ -25,6 +25,8 @@ import re
 import regex
 import shutil
 import socket
+import threading
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import requests
 import unidecode
@@ -37,7 +39,7 @@ from flask_babel import get_locale
 from flask_babel import force_locale
 from .cw_login import current_user
 from sqlalchemy.sql.expression import true, false, and_, or_, text, func
-from sqlalchemy.exc import InvalidRequestError, OperationalError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash
 from werkzeug.wsgi import ClosingIterator
@@ -73,6 +75,7 @@ from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub
 from .embed_helper import do_calibre_export
 
 log = logger.create()
+_gdrive_download_locks = defaultdict(threading.Lock)
 from .imagemagick import Image, MissingDelegateError, BlobError, use_IM, import_error as im_import_error
 if not use_IM:
     log.debug('Cannot import Image, generating covers from non jpg files will not work: %s', im_import_error)
@@ -333,20 +336,37 @@ def edit_book_read_status(book_id, read_status=None):
         if not book:
             read_book = ub.ReadBook(user_id=current_user.id, book_id=book_id)
             book = read_book
-        if read_status is None:
-            if book.read_status == ub.ReadBook.STATUS_FINISHED:
-                book.read_status = ub.ReadBook.STATUS_UNREAD
+
+        def update_read_book(read_book):
+            if read_status is None:
+                if read_book.read_status == ub.ReadBook.STATUS_FINISHED:
+                    read_book.read_status = ub.ReadBook.STATUS_UNREAD
+                else:
+                    read_book.read_status = ub.ReadBook.STATUS_FINISHED
             else:
-                book.read_status = ub.ReadBook.STATUS_FINISHED
+                read_book.read_status = (
+                    ub.ReadBook.STATUS_FINISHED if read_status is True else ub.ReadBook.STATUS_UNREAD
+                )
+            if not read_book.kobo_reading_state:
+                kobo_reading_state = ub.KoboReadingState(user_id=read_book.user_id, book_id=book_id)
+                kobo_reading_state.current_bookmark = ub.KoboBookmark()
+                kobo_reading_state.statistics = ub.KoboStatistics()
+                read_book.kobo_reading_state = kobo_reading_state
+
+        update_read_book(book)
+        ub.session.add(book)
+        try:
+            ub.session.commit()
+        except IntegrityError:
+            ub.session.rollback()
+            book = (ub.session.query(ub.ReadBook)
+                    .filter(ub.ReadBook.user_id == int(current_user.id), ub.ReadBook.book_id == book_id)
+                    .one())
+            update_read_book(book)
+            ub.session.add(book)
+            ub.session_commit("Book {} readbit toggled".format(book_id))
         else:
-            book.read_status = ub.ReadBook.STATUS_FINISHED if read_status == True else ub.ReadBook.STATUS_UNREAD
-        if not book.kobo_reading_state:
-            kobo_reading_state = ub.KoboReadingState(user_id=current_user.id, book_id=book_id)
-            kobo_reading_state.current_bookmark = ub.KoboBookmark()
-            kobo_reading_state.statistics = ub.KoboStatistics()
-            book.kobo_reading_state = kobo_reading_state
-        ub.session.merge(book)
-        ub.session_commit("Book {} readbit toggled".format(book_id))
+            log.info("Book {} readbit toggled".format(book_id))
     else:
         try:
             calibre_db.create_functions(config)
@@ -1047,10 +1067,20 @@ def do_download_file(book, book_format, client, data, headers):
             return _no_proxy_buffering(gd.do_gdrive_download(df, headers))
         output_path = os.path.join(config.config_calibre_dir, book.path)
         os.makedirs(output_path, exist_ok=True)
-        source_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
+        source_path = os.path.join(output_path, data.name + "." + book_format)
         staged_paths.append(source_path)
         try:
-            gd.downloadFile(book.path, book_name + "." + book_format, source_path)
+            with _gdrive_download_locks[book.id]:
+                gd.downloadFile(book.path, book_name + "." + book_format, source_path)
+                edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
+            if edited_dir is None:
+                fallback_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
+                os.replace(source_path, fallback_path)
+                staged_paths[0] = fallback_path
+                source_path = fallback_path
+            else:
+                _remove_staged_files([source_path])
+                staged_paths.remove(source_path)
         except BaseException:
             _remove_staged_files(staged_paths)
             raise
@@ -1060,11 +1090,17 @@ def do_download_file(book, book_format, client, data, headers):
         source_path = os.path.join(source_dir, book_name + "." + book_format)
 
     filename, download_name = source_dir, book_name
-    if edit_dir:
+    if edit_dir and not config.config_use_google_drive:
         edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
         if edited_dir is None:
             log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
                         book.id, book_name)
+        else:
+            filename, download_name = edited_dir, edited_name
+            staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
+    elif config.config_use_google_drive:
+        if edited_dir is None:
+            download_name = os.path.splitext(os.path.basename(source_path))[0]
         else:
             filename, download_name = edited_dir, edited_name
             staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
@@ -1074,7 +1110,11 @@ def do_download_file(book, book_format, client, data, headers):
         log.error('File not found: %s', file_path)
         _remove_staged_files(staged_paths)
         abort(404)
-    response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    try:
+        response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    except BaseException:
+        _remove_staged_files(staged_paths)
+        raise
     if staged_paths:
         # Flask passes file bodies through untouched, so wrap the body itself: its close() runs after the transfer
         response.response = ClosingIterator(response.response, [partial(_remove_staged_files, staged_paths)])

@@ -176,6 +176,8 @@ def upload():
                 log.error_or_exception("Database error: {}".format(e))
                 flash(_("Oops! Database Error: %(error)s.", error=e.orig if hasattr(e, "orig") else e),
                       category="error")
+            finally:
+                _discard_failed_upload(meta)
         return make_response(jsonify(location=url_for("web.index")))
     abort(404)
 
