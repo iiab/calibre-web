@@ -443,7 +443,7 @@ def get_seriesindex(book):
 def get_language(book):
     if not book.languages:
         return 'en'
-    return isoLanguages.get(part3=book.languages[0].lang_code).part1
+    return isoLanguages.get_part1_or_part3(book.languages[0].lang_code)
 
 
 def get_metadata(book):

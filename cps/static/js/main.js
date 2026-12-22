@@ -278,8 +278,7 @@ $(document).ready(function() {
             method: "POST",
             data: {
                 csrf_token: $("#mediaDownloadForm input[name=csrf_token]").val(),
-                mediaURL: url,
-                serverURL: currentURL.href
+                mediaURL: url
             },
             success: function(response) {
                 // Handle success response here

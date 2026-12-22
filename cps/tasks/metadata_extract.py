@@ -1,29 +1,31 @@
 import os
 import re
-import requests
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from flask_babel import lazy_gettext as N_, gettext as _
+from markupsafe import Markup
+from cps import ub
+from cps.tasks.download import url_link, guest_user
 
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD
 from cps.services.worker import WorkerThread
 from cps.tasks.download import TaskDownload
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
+from cps.tasks.download import format_duration
 from cps.subproc_wrapper import process_open
 from .. import logger
 
 log = logger.create()
 
 class TaskMetadataExtract(CalibreTask):
-    def __init__(self, task_message, media_url, original_url, current_user_name):
+    def __init__(self, task_message, media_url, current_user_name):
         super(TaskMetadataExtract, self).__init__(task_message)
         self.message = task_message
         self.media_url = self._format_media_url(media_url)
-        self.media_url_link = f'<a href="{self.media_url}" target="_blank">{self.media_url}</a>'
-        self.original_url = self._format_original_url(original_url)
+        self.media_url_link = url_link(self.media_url)
         self.is_playlist = None
         self.current_user_name = current_user_name
-        self.start_time = self.end_time = datetime.now()
+        self.start_time = self.end_time = datetime.now(timezone.utc)
         self.stat = STAT_WAITING
         self.progress = 0
         self.columns = None
@@ -34,10 +36,6 @@ class TaskMetadataExtract(CalibreTask):
 
     def _format_media_url(self, media_url):
         return media_url.split("&")[0] if "&" in media_url else media_url
-
-    def _format_original_url(self, original_url):
-        # (?=...) is a "lookahead assertion" https://docs.python.org/3/library/re.html#regular-expression-syntax
-        return re.sub(r"/media(?=\?|$)", r"/meta", original_url)
 
     def _set_failure(self, message):
         self.error = message
@@ -65,13 +63,13 @@ class TaskMetadataExtract(CalibreTask):
                     break
             if p.returncode != 0:
                 error = self.extractor_error or f"process exited with status {p.returncode}"
-                self._set_failure(f"{self.media_url_link} failed: {error}")
+                self._set_failure(Markup("{} failed: {}").format(self.media_url_link, error))
                 return None
             self.message = self.media_url_link + "..."
             return p
         except Exception as e:
             log.error("An error occurred during subprocess execution: %s", e)
-            self._set_failure(f"{self.media_url_link} failed: {e}")
+            self._set_failure(Markup("{} failed: {}").format(self.media_url_link, e))
             return None
 
     def _remove_shorts_from_db(self, conn):
@@ -90,26 +88,41 @@ class TaskMetadataExtract(CalibreTask):
             rows = conn.execute(query).fetchall()
             requested_urls = {}
             for path, duration, live_status in rows:
-                if duration is not None and duration > 0:
+                # An address with a single quote is listed as unavailable: see lb_address()
+                if duration is not None and duration > 0 and "'" not in path:
                     requested_urls[path] = {"duration": duration, "live_status": live_status}
                 else:
                     self.unavailable.append(path)
             return requested_urls
         except sqlite3.Error as db_error:
             log.error("An error occurred while trying to connect to the database: %s", db_error)
-            self._set_failure(f"{self.media_url_link} failed: An error occurred ({db_error}) while trying to connect to the database.")
+            self._set_failure(Markup("{} failed: An error occurred ({}) while trying to connect to the database.").format(self.media_url_link, db_error))
             return {}
 
-    def _send_shelf_title(self):
+    def _create_shelf(self):
+        """Create the playlist's public shelf, owned by Guest, so it stays when the account that asked for it is deleted"""
+        ub_session = ub.init_db_thread()
         try:
-            response = requests.get(self.original_url, params={"current_user_name": self.current_user_name, "shelf_title": self.shelf_title})
-            if response.status_code == 200:
-                self.shelf_id = response.json()["shelf_id"]
-                self.shelf_title = response.json()["shelf_title"]
-            else:
-                log.error("Received unexpected status code %s while sending the shelf title to %s", response.status_code, self.original_url)
+            guest = guest_user(ub_session)
+            shelf_title = self.shelf_title
+            suffix = 1
+            while ub_session.query(ub.Shelf).filter((ub.Shelf.name == shelf_title) & (ub.Shelf.is_public == 1)).first():
+                suffix += 1
+                shelf_title = f"{self.shelf_title} ({suffix})"
+            shelf_object = ub.Shelf()
+            shelf_object.name = shelf_title
+            shelf_object.is_public = 1
+            shelf_object.user_id = guest.id
+            ub_session.add(shelf_object)
+            ub_session.commit()
+            self.shelf_id = shelf_object.id
+            self.shelf_title = shelf_title
+            log.info("Shelf %s created", shelf_title)
         except Exception as e:
-            log.error("An error occurred during the shelf title sending: %s", e)
+            ub_session.rollback()
+            log.error("An error occurred while creating the shelf %s: %s", self.shelf_title, e)
+        finally:
+            ub_session.close()
 
     def _update_metadata(self, requested_urls):
         failed_urls = []
@@ -131,11 +144,11 @@ class TaskMetadataExtract(CalibreTask):
                 if "shorts" not in url and url not in failed_urls}
 
     def _calculate_views_per_day(self, requested_urls, conn):
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         for requested_url in requested_urls.keys():
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
-                time_uploaded = datetime.utcfromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0])
+                time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
                 days_since_publish = (now - time_uploaded).days or 1
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except Exception as e:
@@ -148,31 +161,31 @@ class TaskMetadataExtract(CalibreTask):
     def _add_download_tasks_to_worker(self, requested_urls):
         for index, (requested_url, url_data) in enumerate(requested_urls.items()):
             task_download = TaskDownload(_("Downloading %(url)s...", url=requested_url),
-                                         requested_url, self.original_url,
+                                         requested_url,
                                          self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"])
             WorkerThread.add(self.current_user_name, task_download)
             num_requested_urls = len(requested_urls)
             total_duration = sum(url_data["duration"] for url_data in requested_urls.values())
-            self.message = self.media_url_link + f"<br><br>" \
-                           f"Number of Videos: {index + 1}/{num_requested_urls}<br>" \
-                           f"Total Duration: {datetime.utcfromtimestamp(total_duration).strftime('%H:%M:%S')}"
+            self.message = Markup("{}<br><br>Number of Videos: {}/{}<br>Total Duration: {}").format(
+                self.media_url_link, index + 1, num_requested_urls,
+                format_duration(total_duration))
             if self.shelf_title:
-                shelf_url = re.sub(r"/meta(?=\?|$)", r"/shelf", self.original_url) + f"/{self.shelf_id}"
-                self.message += f"<br><br>Shelf Title: <a href='{shelf_url}' target='_blank'>{self.shelf_title}</a>"
+                # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
+                self.message += Markup("<br><br>Shelf Title: <a href='shelf/{}' target='_blank'>{}</a>").format(self.shelf_id, self.shelf_title)
             if self.unavailable:
-                self.message += "<br><br>Unavailable Video(s):<br>" + "<br>".join(f'<a href="{url}" target="_blank">{url}</a>' for url in self.unavailable)
+                self.message += Markup("<br><br>Unavailable Video(s):<br>") + Markup("<br>").join(url_link(url) for url in self.unavailable)
                 upcoming_live_urls = [url for url, url_data in requested_urls.items() if url_data["live_status"] == "is_upcoming"]
                 live_urls = [url for url, url_data in requested_urls.items() if url_data["live_status"] == "is_live"]
                 if upcoming_live_urls:
-                    self.message += "<br><br>Upcoming Live Video(s):<br>" + "<br>".join(f'<a href="{url}" target="_blank">{url}</a>' for url in upcoming_live_urls)
+                    self.message += Markup("<br><br>Upcoming Live Video(s):<br>") + Markup("<br>").join(url_link(url) for url in upcoming_live_urls)
                 if live_urls:
-                    self.message += "<br><br>Live Video(s):<br>" + "<br>".join(f'<a href="{url}" target="_blank">{url}</a>' for url in live_urls)
+                    self.message += Markup("<br><br>Live Video(s):<br>") + Markup("<br>").join(url_link(url) for url in live_urls)
 
 
     def run(self, worker_thread):
         self.worker_thread = worker_thread
         log.info("Starting to fetch metadata for URL: %s", self.media_url)
-        self.start_time = self.end_time = datetime.now()
+        self.end_time = None  # the run time then counts while the task runs
         self.stat = STAT_STARTED
         self.progress = 0
 
@@ -193,24 +206,24 @@ class TaskMetadataExtract(CalibreTask):
                 ).fetchone()
                 if error_row and error_row[1]:
                     error_message = error_row[1]
-                    self._set_failure(f"{self.media_url_link} failed previously with this error: {error_message}<br><br>To force a retry, submit the URL again.")
+                    self._set_failure(Markup("{} failed previously with this error: {}<br><br>To force a retry, submit the URL again.").format(self.media_url_link, error_message))
                     conn.execute("DELETE FROM media WHERE id = ?", (error_row[0],))
                     conn.execute("DELETE FROM captions WHERE media_id = ?", (error_row[0],))
                 elif self.extractor_error:
-                    self._set_failure(f"{self.media_url_link} failed: {self.extractor_error}")
+                    self._set_failure(Markup("{} failed: {}").format(self.media_url_link, self.extractor_error))
                 elif self.unavailable:
-                    self._set_failure(f"{self.media_url_link} failed: Video not available.")
+                    self._set_failure(Markup("{} failed: Video not available.").format(self.media_url_link))
                 else:
-                    self._set_failure(f"{self.media_url_link} failed: An error occurred while trying to fetch the requested URLs.")
+                    self._set_failure(Markup("{} failed: An error occurred while trying to fetch the requested URLs.").format(self.media_url_link))
                 self.stat = STAT_FAIL
                 return
 
             elif self.is_playlist:
-                self._send_shelf_title()
+                self._create_shelf()
                 requested_urls = self._update_metadata(requested_urls)
                 if not requested_urls:
                     if not self.error:
-                        self._set_failure(f"{self.media_url_link} failed: No requested URLs could be processed.")
+                        self._set_failure(Markup("{} failed: No requested URLs could be processed.").format(self.media_url_link))
                     self.stat = STAT_FAIL
                     return
                 self._calculate_views_per_day(requested_urls, conn)
@@ -227,7 +240,7 @@ class TaskMetadataExtract(CalibreTask):
                     requested_urls = {url: requested_urls[url] for url in requested_urls.keys() if extractor_id in url}
                 except Exception as e:
                     log.error("An error occurred during the selection of the extractor ID: %s", e)
-                    self._set_failure(f"{self.media_url_link} failed: {e}")
+                    self._set_failure(Markup("{} failed: {}").format(self.media_url_link, e))
                     self.stat = STAT_FAIL
                     return
 
