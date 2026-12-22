@@ -161,14 +161,8 @@ MAX_KOBO_SYNC_LIMIT = 1000
 
 EXTENSIONS_AUDIO = {'mp3', 'ogg', 'opus', 'wav', 'flac', 'm4a', 'm4b'}
 EXTENSIONS_VIDEO = {'mp4', 'webm', 'mkv'}
-# Metadata export copies the book: up to the tmpfs limit it goes to /tmp (RAM), up to the disk limit to a
-# persistent directory beside the settings file, and larger books are served as-is without a metadata edit
-METADATA_EXPORT_TMPFS_MAX_BYTES = 64 * 1024 * 1024
-METADATA_EXPORT_DISK_MAX_BYTES = 1024 * 1024 * 1024
 # Largest request body accepted (uploads); matches IIAB's nginx client_max_body_size
 UPLOAD_MAX_BYTES = 10000 * 1024 * 1024
-# Uploads up to this size are spooled to the temp dir (RAM-backed on tmpfs); larger ones go to disk
-UPLOAD_TMPFS_MAX_BYTES = 64 * 1024 * 1024
 EXTENSIONS_IMAGE = {'jpg', 'jpeg', 'png', 'gif', 'svg', 'webp'}    
 EXTENSIONS_CONVERT_FROM = ['pdf', 'epub', 'mobi', 'azw3', 'docx', 'rtf', 'fb2', 'lit', 'lrf',
                            'txt', 'htmlz', 'rtf', 'odt', 'cbz', 'cbr', 'prc']

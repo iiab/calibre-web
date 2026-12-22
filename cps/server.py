@@ -249,7 +249,7 @@ class WebServer(object):
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         try:
             # Matches the upload limit of IIAB's nginx. Multipart uploads are parsed as they arrive, with file
-            # parts spooled by size (temp dir or disk); other request bodies are still held in RAM up to this size.
+            # parts spooled to TMPDIR; other request bodies are still held in RAM up to this size.
             application = UploadRoutingApplication(MyWSGIContainer(self.app), get_upload_spool_dir)
             http_server = HTTPServer(application,
                                      max_buffer_size=constants.UPLOAD_MAX_BYTES,

@@ -24,7 +24,7 @@ import mimetypes
 import hashlib
 import time
 
-from . import constants, logger
+from . import logger
 
 log = logger.create()
 
@@ -57,53 +57,21 @@ def get_temp_dir():
     return tmp_dir
 
 
-def _disk_dir(folder_name):
-    # Persistent disk location for copies too large for tmpfs: next to the settings file
-    from . import cli_param
-    if not cli_param.settings_path:
-        return None
-    base = os.path.dirname(os.path.abspath(cli_param.settings_path))
-    return os.path.join(base, folder_name, "instance_{}".format(_instance_key()))
-
-
-def _ensure_disk_dir(folder_name):
-    tmp_dir = _disk_dir(folder_name)
-    if tmp_dir is None:
-        return None
-    os.makedirs(tmp_dir, exist_ok=True)
-    return tmp_dir
-
-
-def get_disk_temp_dir():
-    return _ensure_disk_dir("calibre_web_metadata_export")
-
-
-def get_disk_upload_dir():
-    return _ensure_disk_dir("calibre_web_uploads")
-
-
-def get_upload_spool_dir(size: int | None):
-    # Same split as metadata edits: small uploads stay in the temp dir, larger ones go to disk
-    if size is not None and size <= constants.UPLOAD_TMPFS_MAX_BYTES:
-        return get_temp_dir()
-    disk_dir = get_disk_upload_dir()
-    if disk_dir is None:
-        log.info('No disk location for a %s byte upload; spooling to the temp dir', size)
-        return get_temp_dir()
-    return disk_dir
+def get_upload_spool_dir(_size: int | None):
+    # TMPDIR is configured as a persistent disk location by the service.
+    return get_temp_dir()
 
 
 # Files younger than this may still be in use by an upload or download
 TEMP_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
-DISK_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 MIME_SNIFF_BYTES = 64 * 1024
 
 
 def del_temp_dir():
-    ram_dir = get_temp_dir()
+    tmp_dir = get_temp_dir()
     cutoff = time.time() - TEMP_FILE_MAX_AGE_SECONDS
-    for name in os.listdir(ram_dir):
-        path = os.path.join(ram_dir, name)
+    for name in os.listdir(tmp_dir):
+        path = os.path.join(tmp_dir, name)
         try:
             if os.path.getmtime(path) >= cutoff:
                 continue
@@ -113,26 +81,6 @@ def del_temp_dir():
                 os.remove(path)
         except OSError as ex:
             log.warning('Failed to remove temp file %s: %s', path, ex)
-
-    for disk_dir in (_disk_dir("calibre_web_metadata_export"), _disk_dir("calibre_web_uploads")):
-        _remove_older_than(disk_dir, DISK_MAX_AGE_SECONDS)
-
-
-def _remove_older_than(directory, max_age_seconds):
-    if directory is None or not os.path.isdir(directory):
-        return
-    cutoff = time.time() - max_age_seconds
-    for name in os.listdir(directory):
-        path = os.path.join(directory, name)
-        try:
-            if os.path.getmtime(path) >= cutoff:
-                continue
-            if os.path.isdir(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
-        except OSError as ex:
-            log.warning('Failed to remove disk temp file %s: %s', path, ex)
 
 
 def validate_mime_type(file_buffer, allowed_extensions):

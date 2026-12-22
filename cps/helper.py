@@ -70,7 +70,7 @@ from .services.worker import WorkerThread, TaskMarkup
 from .tasks.mail import TaskEmail
 from .tasks.thumbnail import TaskClearCoverThumbnailCache, TaskGenerateCoverThumbnails
 from .tasks.metadata_backup import TaskBackupMetadata
-from .file_helper import get_temp_dir, get_disk_temp_dir
+from .file_helper import get_temp_dir
 from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub, replace_metadata
 from .embed_helper import do_calibre_export
 
@@ -1004,25 +1004,15 @@ def save_cover(img, book_path):
         return save_cover_from_filestorage(os.path.join(config.get_book_path(), book_path), "cover.jpg", img)
 
 
-def _metadata_edit_dir(book_format, size):
-    # None means no metadata edit: calibredb cannot write audio/video, and books too large to copy are served as-is
+def _metadata_edit_dir(book_format):
+    # None means no metadata edit: calibredb cannot write audio/video
     if book_format.lower() in constants.EXTENSIONS_VIDEO | constants.EXTENSIONS_AUDIO:
         return None
-    if size <= constants.METADATA_EXPORT_TMPFS_MAX_BYTES:
-        make_dir = get_temp_dir
-    elif size <= constants.METADATA_EXPORT_DISK_MAX_BYTES:
-        make_dir = get_disk_temp_dir
-    else:
-        log.info('Skipping metadata edit for %s: %d bytes exceeds the copy limit', book_format, size)
-        return None
     try:
-        edit_dir = make_dir()
+        return get_temp_dir()
     except OSError as ex:
         log.warning('Unable to create metadata temp directory: %s', ex)
         return None
-    if edit_dir is None:
-        log.info('No disk location for a %d byte metadata edit; serving as-is', size)
-    return edit_dir
 
 
 def _apply_metadata_edit(book, book_format, source_path, edit_dir):
@@ -1057,7 +1047,7 @@ def do_download_file(book, book_format, client, data, headers):
     embed = config.config_embed_metadata and (
         (book_format == "kepub" and config.config_kepubifypath) or
         (book_format != "kepub" and config.config_binariesdir))
-    edit_dir = _metadata_edit_dir(book_format, data.uncompressed_size) if embed else None
+    edit_dir = _metadata_edit_dir(book_format) if embed else None
     staged_paths = []
     if config.config_use_google_drive:
         df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
