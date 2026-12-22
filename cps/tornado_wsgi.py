@@ -4,10 +4,14 @@ import contextvars
 from tornado.wsgi import WSGIContainer
 import tornado
 
+import os
+import tempfile
+
 from tornado import httputil
 from tornado.ioloop import IOLoop
 from tornado.iostream import StreamClosedError
 from tornado.log import access_log, app_log
+from tornado.web import Application, FallbackHandler, RequestHandler, stream_request_body
 
 from typing import Callable, Any, Dict, Text
 
@@ -34,9 +38,9 @@ def _pull_body(body: Any, written: list[bytes], limit: int) -> tuple[bytes, bool
 class MyWSGIContainer(WSGIContainer):
 
     def __call__(self, request: httputil.HTTPServerRequest) -> None:
-        IOLoop.current().spawn_callback(self._stream_response, request)
+        IOLoop.current().spawn_callback(self.stream_response, request)
 
-    async def _stream_response(self, request: httputil.HTTPServerRequest) -> None:
+    async def stream_response(self, request: httputil.HTTPServerRequest, body_file: Any = None) -> None:
         connection = request.connection
         assert connection is not None
 
@@ -62,6 +66,8 @@ class MyWSGIContainer(WSGIContainer):
 
         try:
             environ = MyWSGIContainer.environ(self, request)
+            if body_file is not None:
+                environ["wsgi.input"] = body_file
         except ValueError:
             # Malformed request line or Host header
             try:
@@ -188,3 +194,59 @@ class MyWSGIContainer(WSGIContainer):
             + ")"
         )
         log_method("%d %s %.2fms", status_code, summary, request_time)
+
+
+@stream_request_body
+class UploadSpoolHandler(RequestHandler):
+    # Writes a multipart request body to a temp file as it arrives, then gives the file to the WSGI app as
+    # wsgi.input. Only the current chunk is in RAM, so large uploads don't grow the process.
+
+    def initialize(self, container: MyWSGIContainer, spool_dir: str) -> None:
+        self.container = container
+        self.spool_dir = spool_dir
+        self._spool = None
+        self._spool_path = None
+        # The WSGI response is written straight to the connection, so RequestHandler must not finish it
+        self._auto_finish = False
+
+    def prepare(self) -> None:
+        fd, self._spool_path = tempfile.mkstemp(dir=self.spool_dir, prefix="upload-")
+        self._spool = os.fdopen(fd, "w+b")
+
+    def data_received(self, chunk: bytes) -> None:
+        self._spool.write(chunk)
+
+    async def post(self) -> None:
+        try:
+            self._spool.seek(0)
+            await self.container.stream_response(self.request, body_file=self._spool)
+        finally:
+            self._remove_spool()
+
+    def on_connection_close(self) -> None:
+        self._remove_spool()
+
+    def _remove_spool(self) -> None:
+        if self._spool is None:
+            return
+        self._spool.close()
+        self._spool = None
+        try:
+            os.remove(self._spool_path)
+        except OSError:
+            app_log.warning("Could not remove upload spool file %s", self._spool_path)
+
+
+class UploadRoutingApplication(Application):
+    # Multipart POSTs stream to disk; every other request keeps the buffered WSGI path
+    def __init__(self, container: MyWSGIContainer, spool_dir: str) -> None:
+        self.container = container
+        self.spool_dir = spool_dir
+        super().__init__([(r".*", FallbackHandler, {"fallback": container})])
+
+    def find_handler(self, request: httputil.HTTPServerRequest, **kwargs: Any) -> Any:
+        content_type = request.headers.get("Content-Type", "")
+        if request.method == "POST" and content_type.lower().startswith("multipart/form-data"):
+            return self.get_handler_delegate(request, UploadSpoolHandler,
+                                             {"container": self.container, "spool_dir": self.spool_dir})
+        return super().find_handler(request, **kwargs)

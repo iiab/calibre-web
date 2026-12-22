@@ -1,3 +1,6 @@
+import os
+import shutil
+import tempfile
 import time
 
 from flask import Flask, Response, request, stream_with_context
@@ -5,7 +8,7 @@ from tornado.simple_httpclient import HTTPStreamClosedError
 from tornado.tcpclient import TCPClient
 from tornado.testing import AsyncHTTPTestCase, gen_test
 
-from cps.tornado_wsgi import STREAM_WRITE_BATCH_BYTES, MyWSGIContainer
+from cps.tornado_wsgi import STREAM_WRITE_BATCH_BYTES, MyWSGIContainer, UploadRoutingApplication
 
 
 flask_app = Flask(__name__)
@@ -119,3 +122,41 @@ class StreamingWSGITest(AsyncHTTPTestCase):
 
         assert fast.body == b"fast"
         assert slow_response.body == b"slow"
+
+
+class UploadStreamingTest(AsyncHTTPTestCase):
+    upload = b"u" * (3 * STREAM_WRITE_BATCH_BYTES + 17)
+
+    def setUp(self):
+        self.spool_dir = tempfile.mkdtemp()
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        shutil.rmtree(self.spool_dir, ignore_errors=True)
+
+    def get_app(self):
+        return UploadRoutingApplication(MyWSGIContainer(self.compare_input), self.spool_dir)
+
+    def compare_input(self, environ, start_response):
+        received = environ["wsgi.input"].read()
+        verdict = b"match" if received == self.request_body else b"mismatch"
+        start_response("200 OK", [("Content-Length", str(len(verdict)))])
+        return [verdict]
+
+    def test_multipart_body_reaches_app_intact_and_spool_file_is_removed(self):
+        self.request_body = (b"--XBOUNDARY\r\n"
+                             b'Content-Disposition: form-data; name="btn-upload"; filename="a.bin"\r\n\r\n'
+                             + self.upload + b"\r\n--XBOUNDARY--\r\n")
+        response = self.fetch("/upload", method="POST", body=self.request_body,
+                              headers={"Content-Type": "multipart/form-data; boundary=XBOUNDARY"})
+
+        assert response.body == b"match"
+        assert os.listdir(self.spool_dir) == []
+
+    def test_plain_post_still_receives_its_whole_body(self):
+        self.request_body = b"plain body"
+        response = self.fetch("/form", method="POST", body=self.request_body,
+                              headers={"Content-Type": "application/x-www-form-urlencoded"})
+
+        assert response.body == b"match"
