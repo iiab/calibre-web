@@ -1,16 +1,15 @@
-import time
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from tornado import gen
 from flask import Flask, Response, request, stream_with_context
+from tornado import gen
 from tornado.simple_httpclient import HTTPStreamClosedError
 from tornado.tcpclient import TCPClient
 from tornado.testing import AsyncHTTPTestCase, gen_test
 
 from cps.tornado_wsgi import STREAM_WRITE_BATCH_BYTES, MyWSGIContainer
-
 
 flask_app = Flask(__name__)
 

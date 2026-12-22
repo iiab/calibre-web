@@ -1,24 +1,33 @@
 import asyncio
 import contextvars
-from collections.abc import Iterator
+import logging
+from collections.abc import Callable, Iterator
+from typing import Any
 
-from tornado.wsgi import WSGIContainer
 import tornado
-
 from tornado import httputil
 from tornado.ioloop import IOLoop
 from tornado.iostream import StreamClosedError
-from tornado.log import access_log, app_log
-from tornado.web import Application, FallbackHandler, RequestHandler, stream_request_body
+from tornado.log import access_log
+from tornado.web import (
+    Application,
+    FallbackHandler,
+    RequestHandler,
+    stream_request_body,
+)
+from tornado.wsgi import WSGIContainer
 from werkzeug.http import parse_options_header
 
-from typing import Callable, Any, Dict, Text
-
-from .multipart_stream import MultipartStreamParser, PREPARSED_PARTS_KEY, UploadLimitExceeded
+from .multipart_stream import (
+    PREPARSED_PARTS_KEY,
+    MultipartStreamParser,
+    UploadLimitExceeded,
+)
 
 # Body bytes are pulled from the app and written to the socket in batches of this size
 STREAM_WRITE_BATCH_BYTES = 256 * 1024
 WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 1
+logger = logging.getLogger("tornado.application")
 
 
 def _pull_body(
@@ -64,7 +73,7 @@ class MyWSGIContainer(WSGIContainer):
         IOLoop.current().spawn_callback(self.stream_response, request)
 
     async def stream_response(self, request: httputil.HTTPServerRequest,
-                              extra_environ: Dict[Text, Any] | None = None) -> None:
+                              extra_environ: dict[str, Any] | None = None) -> None:
         connection = request.connection
         assert connection is not None
 
@@ -166,7 +175,7 @@ class MyWSGIContainer(WSGIContainer):
             # The client went away; nothing more can be sent on this connection.
             pass
         except Exception:
-            app_log.exception("Error while streaming WSGI response for %s", request.uri)
+            logger.exception("Error while streaming WSGI response for %s", request.uri)
             if headers_sent:
                 # Headers already promised a length or chunked body: close so the client sees a truncated transfer
                 connection.close()
@@ -188,9 +197,9 @@ class MyWSGIContainer(WSGIContainer):
                         WSGI_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
                     )
                 except asyncio.TimeoutError:
-                    app_log.warning("Timed out waiting for WSGI response to close for %s", request.uri)
+                    logger.warning("Timed out waiting for WSGI response to close for %s", request.uri)
                 except Exception:
-                    app_log.exception("Error closing WSGI response for %s", request.uri)
+                    logger.exception("Error closing WSGI response for %s", request.uri)
             if status_code is not None:
                 self._log(status_code, request, environ)
 
@@ -218,12 +227,12 @@ class MyWSGIContainer(WSGIContainer):
         if declared_length is not None and sent != declared_length:
             raise RuntimeError(f"WSGI body is {sent} bytes, but Content-Length declared {declared_length}")
 
-    def environ(self, request: httputil.HTTPServerRequest) -> Dict[Text, Any]:
+    def environ(self, request: httputil.HTTPServerRequest) -> dict[str, Any]:
         environ = WSGIContainer.environ(self, request)
         environ['RAW_URI'] = request.path
         return environ
 
-    def _log(self, status_code: int, request: httputil.HTTPServerRequest, environ: Dict[Text, Any]) -> None:
+    def _log(self, status_code: int, request: httputil.HTTPServerRequest, environ: dict[str, Any]) -> None:
         if status_code < 400:
             log_method = access_log.info
         elif status_code < 500:
