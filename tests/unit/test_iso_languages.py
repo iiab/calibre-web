@@ -111,6 +111,15 @@ def test_fallback_names_are_unique_per_locale(locale_key):
     assert [code for code in fallback_only if counts[strip_whitespaces(names[code]).lower()] > 1] == []
 
 
+@pytest.mark.parametrize(("typed", "expected_name"), [("en", "En (enc)"), ("dan", "Dan (dnj)")])
+def test_fallback_name_equal_to_iso_code_is_disambiguated(typed, expected_name):
+    """Typing a code must not silently save an unrelated language whose name equals that code."""
+    assert isoLanguages.get_language_code_from_name(EN, [typed]) == []
+    code = expected_name.split("(")[1].rstrip(")")
+    assert isoLanguages.get_language_name(EN, code) == expected_name
+    assert isoLanguages.get_language_code_from_name(EN, [expected_name]) == [code]
+
+
 def test_typeahead_keeps_translated_names_ahead_of_fallback():
     """Translated entries come first, so prefix matches keep the common language."""
     names = list(isoLanguages.get_language_names(EN).values())

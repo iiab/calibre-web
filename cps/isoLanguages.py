@@ -58,11 +58,21 @@ def get_part1_or_part3(code):
     return (lang and lang.part1) or code
 
 
+_ISO_CODES = frozenset(
+    code.lower()
+    for lang in pyc_languages
+    for code in (getattr(lang, 'alpha_2', None), getattr(lang, 'alpha_3', None))
+    if code
+)
+
+
 @cache
 def _language_names_for_table(table_key):
     merged = dict(_LANGUAGE_NAMES[table_key])
     taken = {strip_whitespaces(part).lower() for name in merged.values() for part in name.split(",")}
     taken |= {strip_whitespaces(name).lower() for name in merged.values()}
+    # Codes are reserved too, so a name like "En" yields "En (enc)" instead of matching the code "en".
+    taken |= _ISO_CODES
     for code, name in _FALLBACK_LANGUAGE_NAMES.items():
         if code in merged:
             continue
