@@ -54,6 +54,10 @@ MAX_VIDEOS_PER_DOWNLOAD = 100
 # Maximum number of gigabytes to download, from a playlist or channel (not yet implemented!)
 MAX_GB_PER_DOWNLOAD = 10
 
+# scripts/lb-wrapper runs from this folder, with the lb (library) and yt-dlp
+# that requirements.txt installs beside the Python running Calibre-Web.
+LB_WRAPPER        = os.environ.get("LB_WRAPPER", os.path.join(BASE_DIR, "scripts", "lb-wrapper"))
+
 if HOME_CONFIG:
     home_dir = os.path.join(os.path.expanduser("~"), ".calibre-web")
     if not os.path.exists(home_dir):

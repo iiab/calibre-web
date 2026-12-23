@@ -25,6 +25,7 @@ vendor/
 *.db
 *.log
 cps/cache
+scripts/stamp-yt-dlp-update.timer
 
 .idea/
 *.bak

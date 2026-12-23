@@ -96,7 +96,8 @@ fi
 
 # Update yt-dlp if necessary; nightly is considered more stable by the devs because sites change often
 # https://old.reddit.com/r/youtubedl/comments/1lncsh8/what_are_the_drawbacks_of_nightly_version_why_not/
-$SCRIPT_DIR/yt-dlp-updater
+# Its output goes to the log, so a failed update never shows as the task's error.
+"$SCRIPT_DIR/yt-dlp-updater" >> "$LOG_FILE" 2>&1
 
 if ! command -v "lb"; then
     log "Error" "xklb could not be found. Please install xklb and try again."

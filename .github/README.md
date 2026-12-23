@@ -108,22 +108,15 @@ sudo chown user_running_calibre-web /var/log/xklb.log
 
 Make sure to replace user_running_calibre-web with the correct username.
 
-8. Copy the lb-wrapper and yt-dlp-updater scripts to /usr/local/bin
-
-```bash
-sudo cp ./scripts/lb-wrapper /usr/local/bin
-sudo cp ./scripts/yt-dlp-updater /usr/local/bin
-sudo chmod a+x /usr/local/bin/lb-wrapper
-sudo chmod a+x /usr/local/bin/yt-dlp-updater
-```
-
-9. Finally, run calibre-web
+8. Finally, run calibre-web
 
 ```bash
 nohup python3 cps.py &
 ```
 
-10. Open your favorite browser to localhost:8083. You should see the Internet-in-a-Box branded Calibre-Web running. Login with:
+Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. Set `LB_WRAPPER` to run another copy. At most every 36 hours, a download first updates yt-dlp to its latest nightly release.
+
+9. Open your favorite browser to localhost:8083. You should see the Internet-in-a-Box branded Calibre-Web running. Login with:
 
 - Username: admin
 - Password: changeme
@@ -131,7 +124,7 @@ nohup python3 cps.py &
 ## Requirements
 
 - **IIAB**: IIAB Calibre-Web is designed for running on top of an Internet-in-a-Box install
-- **Python Version**: Ensure you have Python 3.7 or newer.
+- **Python Version**: Ensure you have Python 3.10 or newer (3.12 or newer to download videos).
 - **Imagemagick**: Required for cover extraction from EPUBs. Windows users may also need to install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) for PDF cover extraction.
 - **Optional Tools**:
   - **Calibre desktop program**: Recommended for on-the-fly conversion and metadata editing. Set the path to Calibre’s converter tool on the setup page.
