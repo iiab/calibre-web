@@ -64,6 +64,7 @@
                       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                       <div class="form-group">
                         <span class="btn btn-outline-secondary btn-file">{{_('Upload')}}<input id="btn-upload" name="btn-upload"
+                        title="{{ _('Maximum upload size: %(size)s MB', size=upload_max_mb) }}"
                         type="file" accept="{% for format in accept %}.{% if format != ''%}{{format}}{% else %}*{% endif %}{{ ',' if not loop.last }}{% endfor %}" multiple></span>
                         <input class="hide d-none" id="btn-upload2" name="btn-upload2" type="file" accept="{% for format in accept %}.{% if format != ''%}{{format}}{% else %}*{% endif %}{{ ',' if not loop.last }}{% endfor %}">
                       </div>

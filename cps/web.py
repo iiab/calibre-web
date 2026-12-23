@@ -36,7 +36,6 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
 from sqlalchemy.sql.expression import text, func, false, not_, and_, or_
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.functions import coalesce
-from urllib.parse import quote
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -50,7 +49,6 @@ from .helper import check_valid_domain, check_email, check_username, \
     send_registration_mail, send_password_reset_mail, create_password_reset_token, check_send_to_ereader, \
     check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password, \
     get_browseable_custom_column, format_custom_column_value, custom_column_page
-from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .pagination import Pagination
 from .redirect import get_redirect_location
 from .cw_babel import get_available_locale
@@ -1408,11 +1406,14 @@ def serve_book(book_id, book_format, anyname):
             except FileNotFoundError:
                 log.error("File Not Found")
                 return "File Not Found"
+        headers = Headers()
+        if not range_header:
+            headers['Accept-Ranges'] = 'bytes'
         # enable byte range read of PDF
         response = make_response(
             send_from_directory(os.path.join(config.get_book_path(), book.path), data.name + "." + book_format))
-        if not range_header:
-            response.headers['Accept-Ranges'] = 'bytes'
+        for key, value in headers.items():
+            response.headers[key] = value
         return response
 
 
@@ -1423,7 +1424,7 @@ def serve_book(book_id, book_format, anyname):
 def download_link(book_id, book_format, anyname):
     if "kindle" in request.headers.get('User-Agent', "").lower():
         client = "kindle"
-    elif "Kobo" in request.headers.get('User-Agent', "").lower():
+    elif "kobo" in request.headers.get('User-Agent', "").lower():
         client = "kobo"
     else:
         client = ""
@@ -1853,32 +1854,36 @@ def read_book(book_id, book_format):
                     # return serve_book.__closure__[0].cell_contents(book_id, fileExt, anyname="")
                     flash(_("Video streaming via Google Drive is not implemented yet."), category="error")
                     return redirect(url_for("web.index"))
-                else:                    
-                    video_folder_path = os.path.join(config.config_calibre_dir, book.path)
-                    absolute_video_file_path = None
-    
-                    for file_in_dir in os.listdir(video_folder_path):
-                        if file_in_dir.lower().endswith("." + fileExt):
-                            absolute_video_file_path = os.path.join(video_folder_path, file_in_dir)
+                data = calibre_db.get_book_format(book_id, fileExt.upper())
+                folder = os.path.join(config.get_book_path(), book.path)
+                absolute_video_file_path = None
+                if data and os.path.isdir(folder):
+                    expected_name = (data.name + "." + fileExt).lower()
+                    for file_in_dir in os.listdir(folder):
+                        if file_in_dir.lower() == expected_name:
+                            absolute_video_file_path = os.path.join(folder, file_in_dir)
                             break
+                    if not absolute_video_file_path:
+                        matching_files = [
+                            file_in_dir for file_in_dir in os.listdir(folder)
+                            if os.path.isfile(os.path.join(folder, file_in_dir))
+                            and os.path.splitext(file_in_dir)[1].lower() == "." + fileExt
+                        ]
+                        if len(matching_files) == 1:
+                            absolute_video_file_path = os.path.join(folder, matching_files[0])
 
-                    # Construct path relative to Calibre library root for X-Accel-Redirect URI
-                    if absolute_video_file_path.startswith(config.config_calibre_dir):
-                        path_relative = os.path.relpath(absolute_video_file_path, config.config_calibre_dir)
-                    else:
-                        log.error(f"Video path {absolute_video_file_path} not under config_calibre_dir {config.config_calibre_dir}")
-                        flash(_("Oops! Video path configuration error."), category="error")
-                        return redirect(url_for("web.index"))
+                if not absolute_video_file_path:
+                    log.error(f"No {fileExt} file found for book {book_id} in {book.path}")
+                    flash(_("Oops! Selected book is unavailable. File does not exist or is not accessible"),
+                          category="error")
+                    return redirect(url_for("web.index"))
 
-                    uri_path_component = quote(path_relative.replace(os.sep, "/"))
-                    internal_video_path = f"/protected-stream/{uri_path_component}"
-
-                    accel_response = make_response("")
-                    accel_response.headers['X-Accel-Redirect'] = internal_video_path
-                    mimetype = f'video/{fileExt}'
-                    accel_response.headers['Content-Type'] = mimetype
-                    
-                    return accel_response
+                content_type = mimetypes.guess_type(absolute_video_file_path)[0] or f"video/{fileExt}"
+                response = make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path),
+                                                             mimetype=content_type))
+                # Stop nginx from buffering the whole video into its own temp files while it plays
+                response.headers["X-Accel-Buffering"] = "no"
+                return response
         for fileExt in ["cbr", "cbt", "cbz"]:
             if book_format.lower() == fileExt:
                 all_name = str(book_id)

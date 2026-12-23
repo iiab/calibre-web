@@ -37,7 +37,9 @@ from .reverseproxy import ReverseProxied
 from .server import WebServer
 from .dep_check import dependency_check
 from .updater import Updater
+from .multipart_stream import PreparsedFormRequest
 from . import config_sql
+from . import constants
 from . import cache_buster
 from . import ub, db
 
@@ -85,6 +87,8 @@ mimetypes.add_type('text/rtf', '.rtf')
 log = logger.create()
 
 app = Flask(__name__)
+app.request_class = PreparsedFormRequest
+app.jinja_env.globals["upload_max_mb"] = constants.UPLOAD_MAX_BYTES // (1024 * 1024)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
@@ -125,11 +129,20 @@ class ScriptNameSessionInterface(SecureCookieSessionInterface):
 
 
 def create_app():
+    @app.teardown_appcontext
+    def remove_db_session(_exception=None):
+        if ub.session:
+            ub.session.remove()
+        from . import gdriveutils
+        gdriveutils.session.remove()
+
     app.session_interface = ScriptNameSessionInterface()
     if csrf:
         csrf.init_app(app)
 
     cli_param.init()
+    from . import gdriveutils
+    gdriveutils.init_gdrive_database()
 
     ub.init_db(cli_param.settings_path)
     # pylint: disable=no-member

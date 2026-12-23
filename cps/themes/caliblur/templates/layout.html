@@ -82,7 +82,7 @@
                       <div class="form-group">
                         <span class="form-upload-label">{{_('Upload Book')}}</span>
                         <span class="btn btn-outline-secondary btn-file">{{_('Upload')}}<input id="btn-upload" class="upload-btn-tooltip" name="btn-upload"
-                        data-bs-toggle="tooltip" data-bs-placement="bottom" data-viewport="#main-nav" title="{{_('Upload')}}"
+                        data-bs-toggle="tooltip" data-bs-placement="bottom" data-viewport="#main-nav" title="{{ _('Upload') }} ({{ _('Maximum upload size: %(size)s MB', size=upload_max_mb) }})"
                         type="file" accept="{% for format in accept %}.{% if format != ''%}{{format}}{% else %}*{% endif %}{{ ',' if not loop.last }}{% endfor %}" multiple></span>
                         <input class="d-none" id="btn-upload2" name="btn-upload2" type="file" accept="{% for format in accept %}.{% if format != ''%}{{format}}{% else %}*{% endif %}{{ ',' if not loop.last }}{% endfor %}">
                       </div>

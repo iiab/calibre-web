@@ -46,9 +46,10 @@ from .tasks.upload import TaskUpload
 from .tasks.metadata_extract import TaskMetadataExtract
 from .render_template import render_title_template
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
+from .multipart_stream import move_upload
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
-from .file_helper import validate_mime_type
+from .file_helper import validate_mime_type, get_temp_dir
 from .usermanagement import user_login_required, login_required_if_no_ano
 from .string_helper import strip_whitespaces
 
@@ -115,10 +116,12 @@ def upload():
         for requested_file in request.files.getlist("btn-upload"):
             try:
                 modify_date = False
+                meta = None
                 # create the function for sorting...
                 calibre_db.create_functions(config)
                 meta, error = file_handling_on_upload(requested_file)
                 if error:
+                    _discard_failed_upload(meta)
                     return error
 
                 db_book, input_authors, title_dir = create_book_on_upload(modify_date, meta)
@@ -168,9 +171,12 @@ def upload():
                         return Response(json.dumps(resp), mimetype='application/json')
             except (OperationalError, IntegrityError, StaleDataError) as e:
                 calibre_db.session.rollback()
+                _discard_failed_upload(meta)
                 log.error_or_exception("Database error: {}".format(e))
                 flash(_("Oops! Database Error: %(error)s.", error=e.orig if hasattr(e, "orig") else e),
                       category="error")
+            finally:
+                _discard_failed_upload(meta)
         return make_response(jsonify(location=url_for("web.index")))
     abort(404)
 
@@ -1159,6 +1165,20 @@ def file_handling_on_upload(requested_file):
     return meta, None
 
 
+def _discard_failed_upload(meta):
+    # Only files still in the temp dir: a book that was moved into the library must be kept
+    if meta is None:
+        return
+    allowed_dirs = {os.path.abspath(get_temp_dir())}
+    for path in (meta.file_path, meta.cover):
+        if not path or os.path.dirname(os.path.abspath(path)) not in allowed_dirs or not os.path.isfile(path):
+            continue
+        try:
+            os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove failed upload %s: %s', path, ex)
+
+
 def move_coverfile(meta, db_book):
     # move cover to final directory, including book id
     if meta.cover:
@@ -1682,7 +1702,7 @@ def upload_book_formats(requested_files, book, book_id, no_cover=True):
                     error = True
                     continue
             try:
-                requested_file.save(saved_filename)
+                move_upload(requested_file, saved_filename)
             except OSError:
                 flash(_("Failed to store file %(file)s.", file=saved_filename), category="error")
                 error = True

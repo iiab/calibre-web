@@ -223,12 +223,14 @@ class TaskConvert(CalibreTask):
         return
 
     def _convert_kepubify(self, file_path, format_old_ext, format_new_ext, kepubify_binary):
+        exported_file = None
         if config.config_embed_metadata and config.config_binariesdir:
             tmp_dir, temp_file_name = helper.do_calibre_export(self.book_id, format_old_ext[1:])
             if tmp_dir is None:
                 log.error('Metadata export failed during kepub conversion: %s', temp_file_name)
                 return 1, N_('Metadata export failed: %(error)s', error=temp_file_name)
             filename = os.path.join(tmp_dir, temp_file_name + format_old_ext)
+            exported_file = filename
             temp_file_path = tmp_dir
         else:
             filename = file_path + format_old_ext
@@ -236,31 +238,40 @@ class TaskConvert(CalibreTask):
         quotes = [1, 3]
         command = [kepubify_binary, filename, '-o', temp_file_path, '-i']
         try:
-            p = process_open(command, quotes)
-        except OSError as e:
-            return 1, N_("Kepubify-converter failed: %(error)s", error=e)
-        self.progress = 0.01
-        while True:
-            nextline = p.stdout.readlines()
-            nextline = [x.strip('\n') for x in nextline if x != '\n']
-            for line in nextline:
-                log.debug(line)
-            if p.poll() is not None:
-                break
+            try:
+                p = process_open(command, quotes)
+            except OSError as e:
+                return 1, N_("Kepubify-converter failed: %(error)s", error=e)
+            self.progress = 0.01
+            while True:
+                nextline = p.stdout.readlines()
+                nextline = [x.strip('\n') for x in nextline if x != '\n']
+                for line in nextline:
+                    log.debug(line)
+                if p.poll() is not None:
+                    break
 
-        # process returncode
-        check = p.returncode
+            # process returncode
+            check = p.returncode
 
-        # move file
-        if check == 0:
-            converted_file = glob.glob(glob.escape(os.path.splitext(filename)[0]) + "*.kepub.epub")
-            if len(converted_file) == 1:
-                copyfile(converted_file[0], (file_path + format_new_ext))
-                os.unlink(converted_file[0])
-            else:
-                return 1, N_("Converted file not found or more than one file in folder %(folder)s",
-                             folder=os.path.dirname(file_path))
-        return check, None
+            # move file
+            if check == 0:
+                converted_file = glob.glob(glob.escape(os.path.splitext(filename)[0]) + "*.kepub.epub")
+                if len(converted_file) == 1:
+                    copyfile(converted_file[0], (file_path + format_new_ext))
+                    os.unlink(converted_file[0])
+                else:
+                    return 1, N_("Converted file not found or more than one file in folder %(folder)s",
+                                 folder=os.path.dirname(file_path))
+            return check, None
+        finally:
+            if exported_file:
+                try:
+                    os.unlink(exported_file)
+                except FileNotFoundError:
+                    pass
+                except OSError as ex:
+                    log.warning("Failed to remove temporary conversion input %s: %s", exported_file, ex)
 
     def _convert_calibre(self, file_path, format_old_ext, format_new_ext, has_cover):
         path_tmp_opf = None

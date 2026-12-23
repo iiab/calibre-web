@@ -3,22 +3,22 @@ run-name: Integration tests
 on: [push, pull_request]
 jobs:
   integration-test-chrome:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
-      - uses: ./.github/workflows/calibre-web-setup
+      - uses: ./.github/actions/calibre-web-setup
       - name: Install Chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
       - run: chrome --version
       - name: Execute Integration Tests for Chrome
         run: pytest -s --splinter-webdriver chrome --splinter-headless
   integration-test-firefox:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Check out repository code
         uses: actions/checkout@v6
-      - uses: ./.github/workflows/calibre-web-setup
+      - uses: ./.github/actions/calibre-web-setup
       - name: Install Firefox
         uses: browser-actions/setup-firefox@v1
       - run: firefox --version

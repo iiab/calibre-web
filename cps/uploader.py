@@ -19,18 +19,19 @@
 # import json
 import datetime
 import os
-import hashlib
 import subprocess
 from contextlib import closing
 # import shlex
 import shutil
 import sqlite3
+from uuid import uuid4
 from flask_babel import gettext as _
 
 from . import logger, comic, isoLanguages
 from .constants import BookMeta, XKLB_DB_FILE
 from .helper import split_authors
 from .file_helper import get_temp_dir
+from .multipart_stream import StreamedUpload, move_upload
 from .string_helper import strip_whitespaces
 
 log = logger.create()
@@ -396,12 +397,11 @@ def get_magick_version():
 
 
 def upload(uploadfile, rar_excecutable):
-    tmp_dir = get_temp_dir()
+    tmp_dir = os.path.dirname(uploadfile.path) if isinstance(uploadfile, StreamedUpload) else get_temp_dir()
 
     filename = uploadfile.filename
     filename_root, file_extension = os.path.splitext(filename)
-    md5 = hashlib.md5(filename.encode('utf-8')).hexdigest()  # nosec
-    tmp_file_path = os.path.join(tmp_dir, md5)
+    tmp_file_path = os.path.join(tmp_dir, str(uuid4()))
     log.debug("Temporary file: %s", tmp_file_path)
-    uploadfile.save(tmp_file_path)
+    move_upload(uploadfile, tmp_file_path)
     return process(tmp_file_path, filename_root, file_extension, rar_excecutable)
