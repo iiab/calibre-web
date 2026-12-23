@@ -23,21 +23,24 @@ else
     fi
 fi
 
-# Save a timestamp that is still due, so an interrupted update runs again.  If it
-# can't be saved, skip the update: pip would otherwise run on every download.
-if [ "$NEEDS_UPDATE" -eq 1 ] && ! touch -d "$((THRESHOLD_HOURS + 1)) hours ago" "$TIMESTAMP_FILE"; then
+# Save a timestamp that is still due, so an interrupted update runs again.  Only
+# the owner of a file can set its time, so replace another user's file.  If that
+# fails too, skip the update: pip would otherwise run on every download.
+save_due_timestamp() { touch -d "$((THRESHOLD_HOURS + 1)) hours ago" "$TIMESTAMP_FILE"; }
+
+if [ "$NEEDS_UPDATE" -eq 1 ] && ! save_due_timestamp 2>/dev/null && ! { rm -f "$TIMESTAMP_FILE" && save_due_timestamp; }; then
     echo "Error: cannot save $TIMESTAMP_FILE, so yt-dlp is not updated."
 elif [ "$NEEDS_UPDATE" -eq 1 ]; then
     echo "Updating yt-dlp nightly..."
     # Update yt-dlp in the Python environment that runs lb: Calibre-Web's own
     # when Calibre-Web runs lb-wrapper, else e.g. pipx's.  The .dev0 bound lets
     # pip take yt-dlp's nightly releases, and -c keeps the other packages within
-    # what Calibre-Web's requirements.txt allows.  A nightly is installed only
+    # what Calibre-Web's requirements.txt allows, except certifi: its upper limit
+    # is a date, and a nightly may need a newer one.  A nightly is installed only
     # once, so pip doesn't cache it.
     LB_PYTHON=$(dirname "$(readlink -f "$(command -v lb || echo /nonexistent)")")/python3
-    CONSTRAINTS=()
-    [ -f "$SCRIPT_DIR/../requirements.txt" ] && CONSTRAINTS=(-c "$SCRIPT_DIR/../requirements.txt")
-    "$LB_PYTHON" -m pip install --upgrade --no-cache-dir --retries 1 "${CONSTRAINTS[@]}" \
+    "$LB_PYTHON" -m pip install --upgrade --no-cache-dir --retries 1 \
+        -c <(grep -sv '^certifi' "$SCRIPT_DIR/../requirements.txt") \
         'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs
 
     if [ $? -eq 0 ]; then
