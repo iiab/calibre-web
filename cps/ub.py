@@ -20,6 +20,7 @@
 import atexit
 import os
 import sys
+import threading
 from datetime import datetime, timezone, timedelta
 import itertools
 import uuid
@@ -62,6 +63,15 @@ session = None
 app_DB_path = None
 Base = declarative_base()
 searched_ids = {}
+
+try:
+    from greenlet import getcurrent as get_current_greenlet
+except ImportError:
+    get_current_greenlet = None
+
+
+def _session_scope():
+    return get_current_greenlet() if get_current_greenlet is not None else threading.get_ident()
 
 logged_in = dict()
 
@@ -613,6 +623,22 @@ def add_missing_tables(engine, _session):
         ContentRatings.__table__.create(bind=engine)
 
 
+def migrate_read_book_table(engine):
+    with engine.begin() as conn:
+        conn.execute(text("""
+            DELETE FROM book_read_link
+            WHERE id NOT IN (
+                SELECT MIN(id)
+                FROM book_read_link
+                GROUP BY user_id, book_id
+            )
+        """))
+        conn.execute(text("""
+            CREATE UNIQUE INDEX IF NOT EXISTS _user_book_read_uc
+            ON book_read_link (user_id, book_id)
+        """))
+
+
 # migrate all settings missing in registration table
 def migrate_registration_table(engine, _session):
     try:
@@ -658,6 +684,7 @@ def migrate_remote_auth_token_table(engine, _session):
 def migrate_Database(_session):
     engine = _session.bind
     add_missing_tables(engine, _session)
+    migrate_read_book_table(engine)
     migrate_registration_table(engine, _session)
     migrate_user_session_table(engine, _session)
     migrate_remote_auth_token_table(engine, _session)
@@ -731,7 +758,7 @@ def init_db_thread():
     global app_DB_path
     engine = create_engine('sqlite:///{0}'.format(app_DB_path), echo=False)
 
-    Session = scoped_session(sessionmaker())
+    Session = scoped_session(sessionmaker(), scopefunc=_session_scope)
     Session.configure(bind=engine)
     return Session()
 
@@ -744,9 +771,9 @@ def init_db(app_db_path):
     app_DB_path = app_db_path
     engine = create_engine('sqlite:///{0}'.format(app_db_path), echo=False)
 
-    Session = scoped_session(sessionmaker())
+    Session = scoped_session(sessionmaker(), scopefunc=_session_scope)
     Session.configure(bind=engine)
-    session = Session()
+    session = Session
 
     if os.path.exists(app_db_path):
         Base.metadata.create_all(engine)
@@ -754,6 +781,7 @@ def init_db(app_db_path):
         clean_database(session)
     else:
         Base.metadata.create_all(engine)
+        migrate_read_book_table(engine)
         create_admin_user(session)
         create_anonymous_user(session)
 
@@ -784,7 +812,7 @@ def password_change(user_credentials=None):
 
 def get_new_session_instance():
     new_engine = create_engine('sqlite:///{0}'.format(app_DB_path), echo=False)
-    new_session = scoped_session(sessionmaker())
+    new_session = scoped_session(sessionmaker(), scopefunc=_session_scope)
     new_session.configure(bind=new_engine)
 
     atexit.register(lambda: new_session.remove() if new_session else True)

@@ -24,15 +24,24 @@ fi
 
 if [ "$NEEDS_UPDATE" -eq 1 ]; then
     echo "Updating yt-dlp nightly..."
-    # https://github.com/iiab/iiab/blob/690505daf540b2013a69a9368dd76e3d421d6cb6/roles/calibre-web/tasks/install.yml#L103
-    pipx inject --pip-args="--upgrade --pre" -f library \
-        'yt-dlp[default,curl-cffi]' yt-dlp-ejs
+    # Update yt-dlp in the Python environment that runs lb: Calibre-Web's own
+    # when Calibre-Web runs lb-wrapper, else e.g. pipx's.  The .dev0 bound lets
+    # pip take yt-dlp's nightly releases, and -c keeps the other packages within
+    # what Calibre-Web's requirements.txt allows.  A nightly is installed only
+    # once, so pip doesn't cache it.
+    LB_PYTHON=$(dirname "$(readlink -f "$(command -v lb || echo /nonexistent)")")/python3
+    CONSTRAINTS=()
+    [ -f "$SCRIPT_DIR/../requirements.txt" ] && CONSTRAINTS=(-c "$SCRIPT_DIR/../requirements.txt")
+    "$LB_PYTHON" -m pip install --upgrade --no-cache-dir --retries 1 "${CONSTRAINTS[@]}" \
+        'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs
 
     if [ $? -eq 0 ]; then
         touch "$TIMESTAMP_FILE"
         echo "Update successful. New timestamp recorded."
     else
-        echo "Error: yt-dlp update failed. Timestamp was NOT updated."
+        # Try again in an hour, not on every download
+        touch -d "$((THRESHOLD_HOURS - 1)) hours ago" "$TIMESTAMP_FILE"
+        echo "Error: yt-dlp update failed. Will retry in 1 hour."
     fi
 else
     AGE_HOURS=$((AGE_SECONDS / 3600))

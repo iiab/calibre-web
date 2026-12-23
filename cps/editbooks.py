@@ -29,26 +29,27 @@ from uuid import uuid4
 from markupsafe import escape, Markup  # dependency of flask
 from functools import wraps
 
-from flask import Blueprint, request, flash, redirect, url_for, abort, jsonify, make_response, Response
+from flask import Blueprint, request, flash, get_flashed_messages, g, redirect, url_for, abort, jsonify, make_response, Response
 from flask_babel import gettext as _
 from flask_babel import lazy_gettext as N_
 from flask_babel import get_locale
 from .cw_login import current_user
-from sqlalchemy.exc import OperationalError, IntegrityError, InterfaceError, InvalidRequestError
+from sqlalchemy.exc import OperationalError, IntegrityError, InterfaceError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.expression import func
 
-from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status, shelf
+from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status
 from .clean_html import clean_string
 from . import config, ub, db, calibre_db
-from .services.worker import WorkerThread
+from .services.worker import WorkerThread, TaskMarkup
 from .tasks.upload import TaskUpload
 from .tasks.metadata_extract import TaskMetadataExtract
 from .render_template import render_title_template
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
+from .multipart_stream import move_upload
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
-from .file_helper import validate_mime_type
+from .file_helper import validate_mime_type, get_temp_dir
 from .usermanagement import user_login_required, login_required_if_no_ano
 from .string_helper import strip_whitespaces
 
@@ -115,10 +116,12 @@ def upload():
         for requested_file in request.files.getlist("btn-upload"):
             try:
                 modify_date = False
+                meta = None
                 # create the function for sorting...
                 calibre_db.create_functions(config)
                 meta, error = file_handling_on_upload(requested_file)
                 if error:
+                    _discard_failed_upload(meta)
                     return error
 
                 db_book, input_authors, title_dir = create_book_on_upload(modify_date, meta)
@@ -155,7 +158,7 @@ def upload():
                 if error:
                     flash(error, category="error")
                 link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book_id), escape(title))
-                upload_text = N_("File %(file)s uploaded", file=link)
+                upload_text = TaskMarkup(N_("File %(file)s uploaded", file=link))
                 WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(title)))
                 helper.add_book_to_thumbnail_cache(book_id)
 
@@ -168,9 +171,12 @@ def upload():
                         return Response(json.dumps(resp), mimetype='application/json')
             except (OperationalError, IntegrityError, StaleDataError) as e:
                 calibre_db.session.rollback()
+                _discard_failed_upload(meta)
                 log.error_or_exception("Database error: {}".format(e))
                 flash(_("Oops! Database Error: %(error)s.", error=e.orig if hasattr(e, "orig") else e),
                       category="error")
+            finally:
+                _discard_failed_upload(meta)
         return make_response(jsonify(location=url_for("web.index")))
     abort(404)
 
@@ -182,18 +188,16 @@ def media():
     if not config.config_uploading:
         abort(404)
 
-    def request_media_download(media_url, original_url):
+    def request_media_download(media_url):
         task_message = N_("downloading %(media_url)s...", media_url=media_url)
-        WorkerThread.add(current_user.name, TaskMetadataExtract(task_message, media_url, original_url, current_user.name))
+        WorkerThread.add(current_user.name, TaskMetadataExtract(task_message, media_url, current_user.name))
         return True
 
     if request.method == "POST" and "mediaURL" in request.form:
         media_url = request.form["mediaURL"]
-        original_url = request.form["serverURL"]
-        if original_url.endswith("/media"):
-            original_url = original_url.rsplit("/media", 1)[0] + "/meta"
 
-        if request_media_download(media_url, original_url):
+        # Only a web address, as the page asks: a value that starts with "-" would reach lb as an option
+        if media_url.lower().startswith(("http://", "https://")) and request_media_download(media_url):
             response = {
                 "success": "Downloaded media successfully",
             }
@@ -205,132 +209,67 @@ def media():
             return jsonify(response), 500
 
 
-@editbook.route("/meta", methods=["GET"])
-def meta():
-    def create_shelf(current_user_name=None, shelf_title=None):
-        shelf_object = ub.Shelf()
-        is_public = 1
-        original_title = shelf_title
-        suffix = 1
-        while not shelf.check_shelf_is_unique(shelf_title, is_public, shelf_id=None):
-            suffix += 1
-            shelf_title = f"{original_title} ({suffix})"
-        shelf_object.name = shelf_title
-        shelf_object.is_public = is_public
-        shelf_object.user_id = int(current_user.id)
-        ub.session.add(shelf_object)
-        shelf_action = "created"
-        flash_text = _("Shelf %(title)s created", title=shelf_title)
-        try:
-            ub.session.commit()
-            shelf_id = shelf_object.id
-            log.info("Shelf %s %s", shelf_title, shelf_action)
-        except (OperationalError, InvalidRequestError) as ex:
-            ub.session.rollback()
-            log.error("Settings Database error: %s", ex)
-        except Exception as ex:
-            ub.session.rollback()
-            log.error("Error occurred: %s", ex)
+# Called by the download task, in a request context of its own, as the user who asked for the video
+def move_mediafile(requested_file):
+    log.info("Requested file: %s", requested_file)
+    requested_file = open(requested_file, "rb")
+    requested_file.filename = os.path.basename(requested_file.name)
+    requested_file.save = lambda path: move(requested_file.name, path)
 
-        resp = {"shelf_id": shelf_id, "shelf_title": shelf_title}
-        return resp
+    log.info("Processing file: {}".format(requested_file))
+    try:
+        modify_date = False
+        calibre_db.create_functions(config)
+        calibre_db.session.connection().connection.connection.create_function(
+            "uuid4", 0, lambda: str(uuid4())
+        )
 
-    log.info("Received metadata request: %s", request.args)
-    def move_mediafile(requested_file, current_user_name=None, shelf_id=None):
-        log.info("Requested file: %s", requested_file)
-        requested_file = open(requested_file, "rb")
-        requested_file.filename = os.path.basename(requested_file.name)
-        requested_file.save = lambda path: move(requested_file.name, path)
+        meta, error = file_handling_on_upload(requested_file)
+        if error:
+            raise ValueError(" ".join(get_flashed_messages()))
 
-        log.info("Processing file: {}".format(requested_file))
-        try:
-            modify_date = False
-            calibre_db.create_functions(config)
-            calibre_db.session.connection().connection.connection.create_function(
-                "uuid4", 0, lambda: str(uuid4())
-            )
+        (
+            db_book,
+            input_authors,
+            title_dir,
+        ) = create_book_on_upload(modify_date, meta)
 
-            meta, error = file_handling_on_upload(requested_file)
-            if error:
-                return error
+        # Comments need book id therefore only possible after flush
+        modify_date |= edit_book_comments(
+            Markup(meta.description).unescape(), db_book
+        )
 
-            (
-                db_book,
-                input_authors,
-                title_dir,
-            ) = create_book_on_upload(modify_date, meta)
+        book_id = db_book.id
+        title = db_book.title
 
-            # Comments need book id therefore only possible after flush
-            modify_date |= edit_book_comments(
-                Markup(meta.description).unescape(), db_book
-            )
+        error = helper.update_dir_structure(
+            book_id,
+            config.config_calibre_dir,
+            input_authors[0],
+            meta.file_path,
+            title_dir + meta.extension.lower(),
+        )
 
-            book_id = db_book.id
-            title = db_book.title
+        move_coverfile(meta, db_book)
 
-            error = helper.update_dir_structure(
-                book_id,
-                config.config_calibre_dir,
-                input_authors[0],
-                meta.file_path,
-                title_dir + meta.extension.lower(),
-            )
+        if modify_date:
+            calibre_db.set_metadata_dirty(book_id)
+        # save data to database, reread data
+        calibre_db.session.commit()
 
-            move_coverfile(meta, db_book)
+        if error:
+            log.error(error)
 
-            if modify_date:
-                calibre_db.set_metadata_dirty(book_id)
-            # save data to database, reread data
-            calibre_db.session.commit()
+        helper.add_book_to_thumbnail_cache(book_id)
 
-            if error:
-                flash(error, category="error")
-            link = '<a href="{}">{}</a>'.format(
-                url_for("web.show_book", book_id=book_id), escape(title)
-            )
- 
-            helper.add_book_to_thumbnail_cache(book_id)
+        book_path = db_book.path
 
-            if shelf_id is not None:
-                shelf.add_to_shelf_as_guest(shelf_id, book_id)
+    except (OperationalError, IntegrityError, StaleDataError) as e:
+        calibre_db.session.rollback()
+        log.error_or_exception("Database error: {}".format(e))
+        raise
 
-            book_path = db_book.path
-
-        except (OperationalError, IntegrityError, StaleDataError) as e:
-            calibre_db.session.rollback()
-            log.error_or_exception("Database error: {}".format(e))
-            flash(
-                _(
-                    "Oops! Database Error: %(error)s.",
-                    error=e.orig if hasattr(e, "orig") else e,
-                ),
-                category="error",
-            )
-
-        new_book_path = os.path.join(config.config_calibre_dir, book_path)
-        resp = {"file_downloaded": link, "shelf_id": shelf_id, "new_book_path": new_book_path}
-        return resp
-
-    if request.method == "GET" and "requested_file" in request.args:
-        requested_file = request.args.get("requested_file", None)
-        current_user_name = request.args.get("current_user_name", None)
-        shelf_id = request.args.get("shelf_id", None)
-        try :
-            resp = move_mediafile(requested_file, current_user_name, shelf_id)
-            return jsonify(resp)
-        except Exception as ex:
-            log.error_or_exception(ex)
-            return jsonify({"error": str(ex)}), 500
-        
-    if request.method == "GET" and "shelf_title" in request.args:
-        shelf_title = request.args.get("shelf_title", None)
-        current_user_name = request.args.get("current_user_name", None)
-        try :
-            resp = create_shelf(current_user_name, shelf_title)
-            return jsonify(resp)
-        except Exception as ex:
-            log.error_or_exception(ex)
-            return jsonify({"error": str(ex)}), 500
+    return book_id, title, os.path.join(config.config_calibre_dir, book_path)
 
 
 @editbook.route("/admin/book/convert/<int:book_id>", methods=['POST'])
@@ -487,16 +426,17 @@ def edit_selected_books():
     series = d.get('series')
     languages = d.get('languages')
     publishers = d.get('publishers')
+    rating = d.get('rating')
     comments = d.get('comments')
     remove_fields = d.get('remove_fields', [])
-    removable_fields = ('categories', 'series', 'languages', 'publishers')
+    removable_fields = ('categories', 'series', 'languages', 'publishers', 'rating')
     if (not isinstance(remove_fields, list)
             or any(field not in removable_fields for field in remove_fields)
             or any(d.get(field) for field in remove_fields)):
         return _("Invalid request"), 400
 
     if not (
-      title or title_sort or authors or categories or series or languages or publishers or comments or remove_fields) or not selections:
+      title or title_sort or authors or categories or series or languages or publishers or rating or comments or remove_fields) or not selections:
         return _("Parameter not found"), 400
     vals = {
         "pk": selections,
@@ -543,6 +483,16 @@ def edit_selected_books():
     if publishers or 'publishers' in remove_fields:
         vals['value'] = publishers or ''
         out = edit_book_param('publishers', vals, True)
+        if out[0].get('success') != True:
+            res.extend(out)
+    if 'rating' in remove_fields:
+        vals['value'] = "0"
+        out = edit_book_param('rating', vals, True)
+        if out[0].get('success') != True:
+            res.extend(out)
+    elif rating is not None and rating != "":
+        vals['value'] = rating
+        out = edit_book_param('rating', vals, True)
         if out[0].get('success') != True:
             res.extend(out)
     if comments:
@@ -643,6 +593,10 @@ def edit_book_param(param, vals, multi=False):
                 edit_book_comments(vals['value'], book)
                 ret = {"success":True,
                        "newValue":book.comments[0].text}
+            elif param == 'rating':
+                edit_book_ratings({"rating": vals['value']}, book)
+                ret = {"success": True,
+                       "newValue": (book.ratings[0].rating / 2) if len(book.ratings) > 0 else ""}
             elif param == 'authors':
                 input_authors, __ = handle_author_on_edit(book, vals['value'], vals.get('checkA', None) == True)
                 rename_error = helper.update_dir_structure(book.id, config.get_book_path(), input_authors[0])
@@ -1133,7 +1087,8 @@ def prepare_authors(authr, calibre_path, gdrive=False):
 def prepare_authors_on_upload(title, authr):
     if title != _('Unknown') and authr != _('Unknown'):
         entry = calibre_db.check_exists_book(authr, title)
-        if entry:
+        # A download task has no page to show this on, and the sidebar reads the web server's own session
+        if entry and not g.get("media_task"):
             log.info("Uploaded book probably exists in library")
             flash(_("Uploaded book probably exists in the library, consider to change before upload new: ")
                   + Markup(render_title_template('book_exists_flash.html', entry=entry)), category="warning")
@@ -1252,6 +1207,20 @@ def file_handling_on_upload(requested_file):
                 filename=requested_file.filename), category="error")
         return None, make_response(jsonify(location=url_for("web.index")))
     return meta, None
+
+
+def _discard_failed_upload(meta):
+    # Only files still in the temp dir: a book that was moved into the library must be kept
+    if meta is None:
+        return
+    allowed_dirs = {os.path.abspath(get_temp_dir())}
+    for path in (meta.file_path, meta.cover):
+        if not path or os.path.dirname(os.path.abspath(path)) not in allowed_dirs or not os.path.isfile(path):
+            continue
+        try:
+            os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove failed upload %s: %s', path, ex)
 
 
 def move_coverfile(meta, db_book):
@@ -1475,16 +1444,20 @@ def edit_book_ratings(to_save, book):
         if len(book.ratings) > 0:
             old_rating = book.ratings[0].rating
         rating_x2 = int(float(to_save.get("rating", "")) * 2)
-        if rating_x2 != old_rating:
+        if rating_x2 > 0:
+            if rating_x2 != old_rating:
+                changed = True
+                is_rating = calibre_db.session.query(db.Ratings).filter(db.Ratings.rating == rating_x2).first()
+                if is_rating:
+                    book.ratings.append(is_rating)
+                else:
+                    new_rating = db.Ratings(rating=rating_x2)
+                    book.ratings.append(new_rating)
+                if old_rating:
+                    book.ratings.remove(book.ratings[0])
+        elif len(book.ratings) > 0:
+            book.ratings.remove(book.ratings[0])
             changed = True
-            is_rating = calibre_db.session.query(db.Ratings).filter(db.Ratings.rating == rating_x2).first()
-            if is_rating:
-                book.ratings.append(is_rating)
-            else:
-                new_rating = db.Ratings(rating=rating_x2)
-                book.ratings.append(new_rating)
-            if old_rating:
-                book.ratings.remove(book.ratings[0])
     else:
         if len(book.ratings) > 0:
             book.ratings.remove(book.ratings[0])
@@ -1768,7 +1741,7 @@ def upload_book_formats(requested_files, book, book_id, no_cover=True):
                     error = True
                     continue
             try:
-                requested_file.save(saved_filename)
+                move_upload(requested_file, saved_filename)
             except OSError:
                 flash(_("Failed to store file %(file)s.", file=saved_filename), category="error")
                 error = True
@@ -1791,7 +1764,7 @@ def upload_book_formats(requested_files, book, book_id, no_cover=True):
 
             # Queue uploader info
             link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book.id), escape(book.title))
-            upload_text = N_("File format %(ext)s added to %(book)s", ext=file_ext.upper(), book=link)
+            upload_text = TaskMarkup(N_("File format %(ext)s added to %(book)s", ext=escape(file_ext.upper()), book=link))
             WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(book.title)))
             meta = uploader.process(
                 saved_filename,

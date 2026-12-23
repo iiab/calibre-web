@@ -22,7 +22,7 @@ import shutil
 import zipfile
 import mimetypes
 import hashlib
-from io import BytesIO
+import time
 
 from . import logger
 
@@ -44,20 +44,61 @@ def get_mimetype(ext):
     return mimes.get(ext, mimetypes.types_map[ext])
 
 
-def get_temp_dir():
-    base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
+def _instance_key():
     from . import config
     instance_value = "{}|{}".format(config.config_calibre_dir or "", config.config_port or "")
-    instance_key = hashlib.md5(instance_value.encode('utf-8')).hexdigest()  # nosec
-    tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(instance_key[:12]))
-    if not os.path.isdir(tmp_dir):
-        os.makedirs(tmp_dir)
+    return hashlib.md5(instance_value.encode('utf-8')).hexdigest()[:12]  # nosec
+
+
+def get_temp_dir():
+    base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
+    tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(_instance_key()))
+    os.makedirs(tmp_dir, exist_ok=True)
     return tmp_dir
+
+
+def get_upload_spool_dir(_size: int | None):
+    # TMPDIR is configured as a persistent disk location by the service.
+    return get_temp_dir()
+
+
+# Files younger than this may still be in use by an upload or download
+TEMP_FILE_MAX_AGE_SECONDS = 24 * 60 * 60
+MIME_SNIFF_BYTES = 64 * 1024
 
 
 def del_temp_dir():
     tmp_dir = get_temp_dir()
-    shutil.rmtree(tmp_dir)
+    base_tmp_dir = os.path.dirname(tmp_dir)
+    instance_dirs = [tmp_dir]
+    try:
+        instance_dirs.extend(
+            os.path.join(base_tmp_dir, name)
+            for name in os.listdir(base_tmp_dir)
+            if name.startswith("instance_")
+            and os.path.isdir(os.path.join(base_tmp_dir, name))
+            and os.path.join(base_tmp_dir, name) != tmp_dir
+        )
+    except OSError as ex:
+        log.warning('Failed to list temporary instance directories: %s', ex)
+    cutoff = time.time() - TEMP_FILE_MAX_AGE_SECONDS
+    for instance_dir in instance_dirs:
+        try:
+            names = os.listdir(instance_dir)
+        except OSError as ex:
+            log.warning('Failed to list temporary files in %s: %s', instance_dir, ex)
+            continue
+        for name in names:
+            path = os.path.join(instance_dir, name)
+            try:
+                if os.path.getmtime(path) >= cutoff:
+                    continue
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except OSError as ex:
+                log.warning('Failed to remove temp file %s: %s', path, ex)
 
 
 def validate_mime_type(file_buffer, allowed_extensions):
@@ -71,18 +112,23 @@ def validate_mime_type(file_buffer, allowed_extensions):
             allowed_mimetypes.append(get_mimetype("." + x))
         except KeyError:
             log.error("Unkown mimetype for Extension: {}".format(x))
-    tmp_mime_type = mime.from_buffer(file_buffer.read())
-    file_buffer.seek(0)
+    file_path = getattr(file_buffer, "path", None)
+    if file_path and os.path.isfile(file_path):
+        tmp_mime_type = mime.from_file(file_path)
+    else:
+        tmp_mime_type = mime.from_buffer(file_buffer.read(MIME_SNIFF_BYTES))
+        file_buffer.seek(0)
     if any(mime_type in tmp_mime_type for mime_type in allowed_mimetypes):
         return True
     # Some epubs show up as zip mimetypes
     elif "zip" in tmp_mime_type:
         try:
-            with zipfile.ZipFile(BytesIO(file_buffer.read()), 'r') as epub:
-                file_buffer.seek(0)
+            with zipfile.ZipFile(file_buffer, 'r') as epub:
                 if "mimetype" in epub.namelist():
                     return True
-        except:
+        except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile):
+            pass
+        finally:
             file_buffer.seek(0)
     log.error("Mimetype '{}' not found in allowed types".format(tmp_mime_type))
     return False

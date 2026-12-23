@@ -145,12 +145,11 @@ def is_gdrive_ready():
     return os.path.exists(SETTINGS_YAML) and os.path.exists(CREDENTIALS)
 
 
-engine = create_engine('sqlite:///{0}'.format(cli_param.gd_path), echo=False)
+engine = None
 Base = declarative_base()
 
-# Open session for database connection
+# Open session for database connection; bound to the engine by init_gdrive_database() at startup
 Session = sessionmaker(autoflush=False)
-Session.configure(bind=engine)
 session = scoped_session(Session)
 
 
@@ -176,12 +175,17 @@ class PermissionAdded(Base):
         return str(self.gdrive_id)
 
 
-if not os.path.exists(cli_param.gd_path):
-    try:
-        Base.metadata.create_all(engine)
-    except Exception as ex:
-        log.error("Error connect to database: {} - {}".format(cli_param.gd_path, ex))
-        raise
+def init_gdrive_database():
+    # Called at startup, after cli_param knows the database path
+    global engine
+    engine = create_engine('sqlite:///{0}'.format(cli_param.gd_path), echo=False)
+    Session.configure(bind=engine)
+    if not os.path.exists(cli_param.gd_path):
+        try:
+            Base.metadata.create_all(engine)
+        except Exception as ex:
+            log.error("Error connect to database: {} - {}".format(cli_param.gd_path, ex))
+            raise
 
 
 def getDrive(drive=None, gauth=None):
@@ -650,6 +654,7 @@ def do_gdrive_download(df, headers, convert_encoding=False):
     s = partial(total_size, 1024 * 1024)  # I'm downloading BIG files, so 100M chunk size is fine for me
 
     def stream(convert_encoding):
+        received = 0
         for byte in s:
             headers = {"Range": 'bytes={}-{}'.format(byte[0], byte[1])}
             resp, content = df.auth.Get_Http_Object().request(download_url, headers=headers)
@@ -657,11 +662,16 @@ def do_gdrive_download(df, headers, convert_encoding=False):
                 if convert_encoding:
                     result = chardet.detect(content)
                     content = content.decode(result['encoding']).encode('utf-8')
+                received += len(content)
                 yield content
             else:
-                log.warning('An error occurred: {}'.format(resp))
-                return
-    return Response(stream_with_context(stream(convert_encoding)), headers=headers)
+                raise RuntimeError('Google Drive range request failed: {}'.format(resp))
+        if not convert_encoding and received != total_size:
+            raise RuntimeError('Google Drive download ended before all bytes were received')
+    response = Response(stream_with_context(stream(convert_encoding)), headers=headers)
+    if not convert_encoding:
+        response.headers["Content-Length"] = str(total_size)
+    return response
 
 
 _SETTINGS_YAML_TEMPLATE = """
