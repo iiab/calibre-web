@@ -114,7 +114,7 @@ Make sure to replace user_running_calibre-web with the correct username.
 nohup python3 cps.py &
 ```
 
-Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. Set `LB_WRAPPER` to run another copy. At most every 36 hours, a download first updates yt-dlp to its latest nightly release.
+Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. To add yt-dlp options, set `YT_DLP_EXTRA_OPTIONS`, for example to `--limit-rate=1M`. To change the script itself, set `LB_WRAPPER` to a copy of `scripts/lb-wrapper` under another name in the same folder, made again after each upgrade. At most every 36 hours, a download first updates yt-dlp to its latest nightly release, if Calibre-Web can write to the `scripts` folder.
 
 9. Open your favorite browser to localhost:8083. You should see the Internet-in-a-Box branded Calibre-Web running. Login with:
 
