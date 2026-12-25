@@ -1,0 +1,65 @@
+/* Covers of videos, audio files and images, in the lists.
+
+   The cover macro writes the kind of each item on its picture: kind-video, kind-audio, kind-image
+   or kind-book. In the standard theme a video's cover sits whole in a 16:9 box, an audio file's or
+   an image's in a square, and the box has its shape before the picture arrives. A book keeps the
+   tile style.css gives it. caliBlur (body.blur) keeps its own tiles, and shows these covers whole. */
+
+/* The grids of the library's own items: the lists, and the series. A tile drawn elsewhere (another
+   site's books, on an author's page) keeps the box style.css gives it. */
+body:not(.blur) .container-fluid .row.display-flex .book .cover,
+body:not(.blur) .container-fluid #list .book .cover {
+  height: auto;
+  max-height: 225px;
+}
+
+/* no picture is higher than a book's cover */
+body:not(.blur) .container-fluid .book .cover span img {
+  max-height: 225px;
+}
+
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-video,
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-audio,
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-image {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  background: #dfe3e6;
+}
+
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-video {
+  aspect-ratio: 16 / 9;
+}
+
+/* the mark of a read item lies on the corner of the cover, and takes no room under it */
+body:not(.blur) .container-fluid .book .cover img.kind-video ~ .read,
+body:not(.blur) .container-fluid .book .cover img.kind-audio ~ .read,
+body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
+  position: absolute;
+  top: auto;
+  margin-top: -20px;
+}
+
+/* On a wide screen a video takes two columns. A browser without :has() keeps it on one. */
+@media (min-width: 768px) {
+  body:not(.blur) .discover .row.display-flex > .book:has(img.kind-video) {
+    flex: 0 0 auto;
+    width: 50%;
+    max-width: 360px;
+  }
+}
+
+@media (min-width: 992px) {
+  body:not(.blur) .discover .row.display-flex > .book:has(img.kind-video) {
+    flex: 0 0 auto;
+    width: 33.3333%;
+    max-width: 360px;
+  }
+}
+
+.blur .container-fluid .book .cover span img.bs5-cover-image.kind-video,
+.blur .container-fluid .book .cover span img.bs5-cover-image.kind-audio,
+.blur .container-fluid .book .cover span img.bs5-cover-image.kind-image {
+  object-fit: contain;
+}

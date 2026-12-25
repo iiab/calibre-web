@@ -3,7 +3,7 @@
     {%- set image_alt = alt if alt else image_title -%}
     {% set srcset = book|get_cover_srcset %}
     <img
-        class="img-fluid rounded shadow-sm bs5-cover-image"
+        class="img-fluid rounded shadow-sm bs5-cover-image kind-{{ book|media_kind }}"
         srcset="{{ srcset }}"
         src="{{ url_for('web.get_cover', book_id=book.id, resolution='og', c=book|last_modified) }}"
         alt="{{ image_alt }}"
