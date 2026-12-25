@@ -22,6 +22,7 @@ from . import config, constants
 from .services.background_scheduler import BackgroundScheduler, CronTrigger, use_APScheduler
 from .tasks.database import TaskReconnectDatabase
 from .tasks.clean import TaskClean
+from .tasks.cover_convert import TaskConvertCovers
 from .tasks.thumbnail import TaskGenerateCoverThumbnails, TaskGenerateSeriesThumbnails, TaskClearCoverThumbnailCache
 from .services.worker import WorkerThread
 from .tasks.metadata_backup import TaskBackupMetadata
@@ -95,6 +96,7 @@ def register_startup_tasks():
             scheduler.schedule_tasks_immediately(tasks=get_scheduled_tasks(False))
         else:
             scheduler.schedule_tasks_immediately(tasks=[[lambda: TaskClean(), 'delete temp', True]])
+        scheduler.schedule_tasks_immediately(tasks=[[lambda: TaskConvertCovers(), 'convert covers', True]])
 
 
 def should_task_be_running(start, duration):

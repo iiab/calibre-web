@@ -223,6 +223,35 @@ def for_thumbnail(thumbnail, video):
     return target
 
 
+def available():
+    """Whether FFmpeg can be started"""
+    return shutil.which(os.getenv('FFMPEG_PATH', 'ffmpeg')) is not None
+
+
+def _write(tries, source, target):
+    """Run the tries, and put the JPEG at target once it is whole. Returns None, or why none was made
+    and target is as it was. A JPEG that cannot be put there is removed, and the error raised."""
+    made = cover_path(target)
+    reason = _make(tries, source, made)
+    if reason is None:
+        try:
+            os.replace(made, target)
+        finally:
+            _remove(made)
+    return reason
+
+
+def convert(picture, target):
+    """Write picture to target as a small JPEG. The target may be the picture itself, rewritten in place.
+    Returns None, or why the target is as it was."""
+    return _write(_picture_try(picture), picture, target)
+
+
+def frame(video, target):
+    """Write a frame of video to target as a small JPEG. Returns None, or why there is none."""
+    return _write(VIDEO_TRIES, video, target)
+
+
 def for_video(video, name=None):
     """The cover of a video that has no thumbnail: one of its frames, or None when none can be read.
     name is what the log calls the video, when its path says little."""
