@@ -20,6 +20,7 @@ from time import sleep
 log = logger.create()
 
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
+DB_TIMEOUT = 30  # seconds to wait while another program holds the download database, as lb does
 
 
 def lb_wrapper_env():
@@ -146,7 +147,6 @@ class TaskDownload(CalibreTask):
                             ).fetchone()
                             if media_row:
                                 conn.execute("DELETE FROM media WHERE id = ?", (media_row[0],))
-                                conn.execute("DELETE FROM captions WHERE media_id = ?", (media_row[0],))
                             return
                     except sqlite3.Error as db_error:
                         log.error("An error occurred while trying to connect to the database: %s", db_error)
