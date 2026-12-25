@@ -106,7 +106,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
     monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_execute_subprocess",
                         lambda task, args: made.lb_wrapper(task, args))
-    monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_create_shelf", lambda task: None)
+    monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_create_shelf", lambda task, conn: None)
     monkeypatch.setattr(metadata_extract.WorkerThread, "add",
                         lambda user, task: made.worker.tasks.append(SimpleNamespace(task=task)))
     # the last lesson has the most views per day

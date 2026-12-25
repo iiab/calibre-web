@@ -74,7 +74,7 @@ class TaskMetadataExtract(CalibreTask):
             return None
 
     def _remove_shorts_from_db(self, conn):
-        conn.execute("DELETE FROM media WHERE path LIKE '%shorts%'")
+        conn.execute("DELETE FROM media WHERE path LIKE 'http%shorts%'")
         conn.commit()
 
     def _set_waiting_aside(self):
@@ -129,10 +129,19 @@ class TaskMetadataExtract(CalibreTask):
             self._set_failure(Markup("{} failed: An error occurred ({}) while trying to connect to the database.").format(self.media_url_link, db_error))
             return {}
 
-    def _create_shelf(self):
-        """Create the playlist's public shelf, owned by Guest, so it stays when the account that asked for it is deleted"""
+    def _create_shelf(self, conn):
+        """Take the shelf an earlier request made for this playlist, or create a public one, owned by Guest, so it
+        stays when the account that asked for it is deleted"""
         ub_session = ub.init_db_thread()
         try:
+            # By uuid, since the id of a deleted shelf is given to the next new one
+            conn.execute("CREATE TABLE IF NOT EXISTS playlist_shelves (url TEXT PRIMARY KEY, shelf_uuid TEXT)")
+            known = conn.execute("SELECT shelf_uuid FROM playlist_shelves WHERE url = ?", (self.media_url,)).fetchone()
+            shelf_object = ub_session.query(ub.Shelf).filter(ub.Shelf.uuid == known[0], ub.Shelf.is_public == 1).first() if known else None
+            if shelf_object:
+                self.shelf_id = shelf_object.id
+                self.shelf_title = shelf_object.name
+                return
             guest = guest_user(ub_session)
             shelf_title = self.shelf_title
             suffix = 1
@@ -145,6 +154,8 @@ class TaskMetadataExtract(CalibreTask):
             shelf_object.user_id = guest.id
             ub_session.add(shelf_object)
             ub_session.commit()
+            conn.execute("INSERT OR REPLACE INTO playlist_shelves VALUES (?, ?)", (self.media_url, shelf_object.uuid))
+            conn.commit()  # lb-wrapper writes to this database next
             self.shelf_id = shelf_object.id
             self.shelf_title = shelf_title
             log.info("Shelf %s created", shelf_title)
@@ -262,7 +273,7 @@ class TaskMetadataExtract(CalibreTask):
                 return
 
             elif self.is_playlist:
-                self._create_shelf()
+                self._create_shelf(conn)
                 # A playlist within the limit keeps its own order. A longer one keeps the videos with the most
                 # views per day, which takes a metadata lookup for every video it lists.
                 if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
