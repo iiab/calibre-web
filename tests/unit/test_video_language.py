@@ -86,16 +86,17 @@ def test_yt_dlp_writes_the_record_in_the_file_the_download_task_names(tmp_path, 
     file = tmp_path / "record.json"
     file.touch()
     options = yt_dlp.parse_options(options_from_lb_wrapper(tmp_path, VIDEO_RECORD=str(file))).ydl_opts
-    video = {"ext": "webm", "extractor_key": "Youtube", "uploader": "A channel", "view_count": 999999,
-             "original_url": VIDEO, "url": VIDEO + "/film.webm", "http_headers": {"Cookie": "secret"}, **video}
+    asked_for = {"original_url": VIDEO, "extractor_key": "Youtube", "webpage_url_domain": "youtube.com",
+                 "uploader": "A channel", "channel": "A channel", "uploader_id": "@channel", "upload_date": "20261201",
+                 "release_date": "20261202"}
+    video = {"ext": "webm", "view_count": 999999, "url": VIDEO + "/film.webm", "http_headers": {"Cookie": "secret"}, **asked_for, **video}
     monkeypatch.setenv("VIDEO_RECORD", str(file))
     with open(file) as record_file:
         with yt_dlp.YoutubeDL({**options, "quiet": True}) as ydl:
             ydl.run_all_pps("after_move", {**video, "filepath": ydl.prepare_filename(video)})
         record = download.read_video_record(record_file, VIDEO)
 
-    assert record.get("language") == language
-    assert set(record) <= {"original_url", "language"}
+    assert {"language": None, **record} == {"language": language, **asked_for}
     assert os.listdir(tmp_path / "downloads") == []
 
 

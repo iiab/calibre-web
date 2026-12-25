@@ -19,6 +19,7 @@ from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STA
 from cps.subproc_wrapper import process_open
 from .. import logger
 from time import sleep
+from urllib.parse import urlsplit
 
 log = logger.create()
 
@@ -73,6 +74,30 @@ def book_language(language):
     tag = str(language or "").lower().replace("_", "-").split("-")[0]
     code = isoLanguages.get_lang3(REPLACED_LANGUAGE_CODES.get(tag, tag))
     return code if code not in NO_LANGUAGE_CODES and isoLanguages.get(part3=code) else ""
+
+
+def video_author(record):
+    """Who published the video on its site, spelled as there, or "" where the site names nobody"""
+    name = str(record.get("uploader") or record.get("channel") or record.get("uploader_id") or "")
+    # For a page it has no name for, yt-dlp may give the address as the uploader
+    if name.lower() == "unknown" or name.removeprefix("www.") == record.get("webpage_url_domain"):
+        return ""
+    return name.replace("|", "\uff5c")  # the full-width one, since Calibre-Web shows a plain one as a comma
+
+
+def video_publisher(record):
+    """The site by yt-dlp's name for it, such as "Youtube", or by its address where yt-dlp has no name for it"""
+    site = record.get("extractor_key")
+    if site and site not in ("Generic", "HTML5MediaEmbed"):
+        return str(site)
+    address = urlsplit("//{}".format(record.get("webpage_url_domain") or ""))
+    return (address.hostname or "").removeprefix("www.")
+
+
+def video_date(record):
+    """The day the video came out, "20261201" in the record, as "2026-12-01", or "" """
+    day = str(record.get("release_date") or record.get("upload_date") or "")
+    return "{}-{}-{}".format(day[:4], day[4:6], day[6:]) if day else ""
 
 
 class TaskDownload(CalibreTask):
@@ -188,7 +213,9 @@ class TaskDownload(CalibreTask):
                     self.message = self.message + "\n" + f"Almost done..."
                     video_record = read_video_record(record_file, self.media_url)
                     book_id, book_title, new_video_path = self._add_to_library(
-                        requested_file, languages=book_language(video_record.get("language")))
+                        requested_file, languages=book_language(video_record.get("language")),
+                        author=video_author(video_record), publisher=video_publisher(video_record),
+                        pubdate=video_date(video_record))
                     # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                     file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
                     self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
