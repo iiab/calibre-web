@@ -18,7 +18,7 @@ import cps
 
 cps.cli_param.gd_path = os.devnull
 
-from cps import constants, media_cover, uploader
+from cps import constants, media_cover, media_metadata, uploader
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
                                   reason="needs ffmpeg and ffprobe")
@@ -149,7 +149,7 @@ def downloads_database(tmp_path, monkeypatch, film_name=None, captions=True, cap
                           "A lesson", 1696464000))
         for number in range(caption_lines):
             conn.execute("INSERT INTO captions VALUES (1, ?)", ("line {}".format(number),))
-    monkeypatch.setattr(uploader, "XKLB_DB_FILE", str(database))
+    monkeypatch.setattr(media_metadata, "XKLB_DB_FILE", str(database))
     return folder
 
 
@@ -1040,7 +1040,7 @@ def test_an_uploaded_video_with_brackets_in_its_name_gets_a_frame(tmp_path, monk
 
 @needs_ffmpeg
 def test_an_uploaded_video_with_brackets_gets_a_frame_before_any_download(tmp_path, monkeypatch):
-    monkeypatch.setattr(uploader, "XKLB_DB_FILE", str(tmp_path / "no-database-yet.db"))
+    monkeypatch.setattr(media_metadata, "XKLB_DB_FILE", str(tmp_path / "no-database-yet.db"))
     film = video(tmp_path / "upload", "640x360", 2)
 
     meta = uploader.process(film, "lesson [part 1]", ".mp4", None)
