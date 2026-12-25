@@ -52,6 +52,10 @@ if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
     TUBEADD_OPTIONS=(--extractor-config "${XKLB_EXTRACTOR_CONFIG}")
 fi
 
+# cps/tasks/download.py names in VIDEO_RECORD the file where it reads what the site reports about the video
+if [[ -n "${VIDEO_RECORD:-}" ]]; then
+    YT_DLP_OPTIONS+=("--config-locations=${SCRIPT_DIR}/yt-dlp-record.conf")
+fi
 
 VERBOSITY=(-vv)
 
