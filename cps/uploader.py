@@ -16,19 +16,16 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-# import json
 import datetime
 import os
-import subprocess
 from contextlib import closing
-# import shlex
-import shutil
 import sqlite3
 from uuid import uuid4
 from flask_babel import gettext as _
 from markupsafe import Markup
 
 from . import logger, comic, isoLanguages
+from . import media_cover
 from .constants import BookMeta, XKLB_DB_FILE
 from .helper import split_authors
 from .file_helper import get_temp_dir
@@ -111,10 +108,11 @@ def process(tmp_file_path, original_file_name, original_file_extension, rar_exec
                                         rar_executable,
                                         no_cover)
         elif extension_upper in ['.MP4', '.WEBM', '.MKV']:
-            meta = video_metadata(tmp_file_path, original_file_name, original_file_extension)
+            meta = video_metadata(tmp_file_path, original_file_name, original_file_extension, no_cover)
         elif extension_upper in ['.JPG', '.JPEG', '.PNG', '.GIF', '.SVG', '.WEBP']:
-            shutil.copyfile(tmp_file_path, os.path.splitext(tmp_file_path)[0] + '.cover.jpg')
-            meta = image_metadata(tmp_file_path, original_file_name, original_file_extension)
+            meta = image_metadata(tmp_file_path, original_file_name, original_file_extension,
+                                  None if no_cover else media_cover.for_picture(
+                                      tmp_file_path, original_file_name + original_file_extension))
         elif extension_upper in [".MP3", ".OGG", ".FLAC", ".WAV", ".AAC", ".AIFF", ".ASF",
                                  ".M4A", ".M4B", ".OGV", ".OPUS"] and use_audio_meta:
             meta = audio.get_audio_file_info(tmp_file_path, original_file_extension, original_file_name, no_cover)
@@ -275,7 +273,8 @@ def pdf_preview(tmp_file_path, tmp_dir):
         return None
 
 
-def video_metadata(tmp_file_path, original_file_name, original_file_extension):
+def video_metadata(tmp_file_path, original_file_name, original_file_extension, no_cover=False):
+    upload_name = original_file_name + original_file_extension
     if '[' in original_file_name and ']' in original_file_name:
         video_id = original_file_name.split('[')[-1].split(']')[0]
         video_url = None
@@ -308,14 +307,20 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                             if file.lower().endswith(('.webp', '.jpg', '.png', '.gif')) and os.path.splitext(file)[0] == video_stem:
                                 cover_file_path = os.path.join(thumbnail_dir, file)
                                 break
-                    if cover_file_path is None:
-                        log.warning('Cannot find thumbnail file, using a frame from the video')
-                        cover_file_path = generate_video_cover(tmp_file_path)
                     c.execute("SELECT * FROM captions WHERE media_id=?", (row['id'],))
                     row = c.fetchone()
                     # The address goes between single quotes, and saving the book turns an escaped quote back into a plain one
                     video_link = Markup("<a href='{0}' target='_blank'>{1}</a>").format(video_url.replace("'", "%27"), video_url)
                     description = f"{row['text']}<br><br>Original Internet URL: {video_link}" if row is not None else ''
+                    # FFmpeg may take a while: the reading of the download database ends first
+                    c.close()
+                    if no_cover:
+                        cover_file_path = None
+                    elif cover_file_path is None:
+                        log.warning('Cannot find thumbnail file, using a frame from the video')
+                        cover_file_path = media_cover.for_video(tmp_file_path, upload_name)
+                    else:
+                        cover_file_path = media_cover.for_thumbnail(cover_file_path, tmp_file_path)
                     meta = BookMeta(
                         file_path=tmp_file_path,
                         extension=original_file_extension,
@@ -331,54 +336,18 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                         pubdate=pubdate,
                         identifiers=[])
                     return meta
-                else:
-                    generate_video_cover(tmp_file_path)
-                    return image_metadata(tmp_file_path, original_file_name, original_file_extension)
         else:
             log.warning('Cannot find the xklb database, using default metadata')
-    else:
-        generate_video_cover(tmp_file_path)
-        return image_metadata(tmp_file_path, original_file_name, original_file_extension)
+    return image_metadata(tmp_file_path, original_file_name, original_file_extension,
+                          None if no_cover else media_cover.for_video(tmp_file_path, upload_name))
 
-# Yes shlex.quote() can help! But flags/options/switchs can still be dangerous:
-# https://stackoverflow.com/questions/49573852/is-python3-shlex-quote-safe
-# def sanitize_path(path):
-#     """Sanitize the file path to prevent command injection."""
-#     return shlex.quote(path)
-
-def generate_video_cover(tmp_file_path):
-    ffmpeg_executable = os.getenv('FFMPEG_PATH', 'ffmpeg')
-    ffmpeg_output_file = os.path.splitext(tmp_file_path)[0] + '.cover.jpg'
-
-    ffmpeg_args = [
-        ffmpeg_executable,
-        '-i', tmp_file_path,
-        '-vf', 'fps=1,thumbnail,scale=-1:720',  # apply filters to extract a frame and scale
-        '-frames:v', '1',  # extract only one frame
-        '-vsync', 'vfr',  # variable frame rate
-        '-y',  # overwrite output file if it exists
-        ffmpeg_output_file
-    ]
-
-    try:
-        ffmpeg_result = subprocess.run(ffmpeg_args, capture_output=True, check=True)
-        log.debug(f"ffmpeg output: {ffmpeg_result.stdout}")
-        if not os.path.isfile(ffmpeg_output_file):
-            log.error('ffmpeg completed without creating a cover file: %s', ffmpeg_output_file)
-            return None
-        return ffmpeg_output_file
-
-    except Exception as e:
-        log.error(f"ffmpeg failed: {e}")
-        return None
-
-def image_metadata(tmp_file_path, original_file_name, original_file_extension):
+def image_metadata(tmp_file_path, original_file_name, original_file_extension, cover):
     meta = BookMeta(
         file_path=tmp_file_path,
         extension=original_file_extension,
         title=original_file_name,
         author='Unknown',
-        cover=os.path.splitext(tmp_file_path)[0] + '.cover.jpg',
+        cover=cover,
         description='',
         tags='',
         series="",
