@@ -9,6 +9,13 @@ LOG_FILE="${XKLB_LOG_FILE:-/var/log/xklb.log}"
 XKLB_DB_FILE="${XKLB_DB_FILE:-/library/calibre-web/xklb-metadata.db}"
 TMP_DOWNLOADS_DIR="${TMP_DOWNLOADS_DIR:-/library/downloads/calibre-web}"
 
+# Function to log messages e.g. w/ level "Info", "Debug" or "Error"
+log() {
+    local level=$1
+    local message=$2
+    echo "$(date +'%Y-%m-%d %H:%M:%S') - [$level] $message" | tee -a "${LOG_FILE}"
+}
+
 # OUTTMPL refers to yt-dlp's "OUTPUT TEMPLATE". This is a filepath with regex
 # that can interpret attributes about the video. It enables things like a file
 # structure sorted by YouTube channel, or embedding metadata in the filename of
@@ -28,7 +35,38 @@ OUTTMPL="${TMP_DOWNLOADS_DIR}/%(extractor_key,extractor)s/%(uploader,uploader_id
 # Or download largest possible HD-style / UltraHD videos, to try to force
 # out-of-memory "502 Bad Gateway" for testing of issues like #37 and #79
 # FORMAT_OPTIONS="--format-sort=size"
-FORMAT_OPTIONS=(--format=best "--format-sort=tbr~1000")
+#
+# The formats a site offers are sorted, and the first one is taken:
+#   lang         the video's own sound before a dubbed track
+#   res:N        the largest picture size up to N, or the smallest above it if
+#                none is. N is VIDEO_RESOLUTION, the picture's shorter side,
+#                e.g. 480 for 854x480 and for an upright 480x854
+#   vcodec:h264  at that size, H.264 before the other picture codecs
+#   +hasaud      a picture alone before one that holds a sound, which may be a
+#                dubbed one. The sound is then chosen by lang too
+#   acodec:aac   AAC before the other sound codecs
+# Formats that say how high their picture is are asked for first, even when all
+# of them are larger than N. Where a site gives no size, yt-dlp counts 0, and
+# res:N would take a sound or subtitle file before a picture larger than N.
+# Picture and sound that come apart are merged into MP4.
+DEFAULT_VIDEO_RESOLUTION=480
+VIDEO_RESOLUTION="${VIDEO_RESOLUTION:-${DEFAULT_VIDEO_RESOLUTION}}"
+# The digits are listed one by one: a range takes other characters too in some locales
+if [[ ! ${VIDEO_RESOLUTION} =~ ^[123456789][0123456789]*$ ]]; then
+    log "Error" "VIDEO_RESOLUTION must be a number such as 480, not '${VIDEO_RESOLUTION}'. Using ${DEFAULT_VIDEO_RESOLUTION}."
+    VIDEO_RESOLUTION=${DEFAULT_VIDEO_RESOLUTION}
+fi
+FORMAT_OPTIONS=("--format=bv*[height>0]+ba/b[height>0]/bv*+ba/b" "--format-sort=lang,res:${VIDEO_RESOLUTION},vcodec:h264,+hasaud,acodec:aac" --merge-output-format=mp4)
+# The last try of a download asks for a format that holds picture and sound
+# together, chosen in the same order. Its sound is the one the site put in it.
+COMBINED_FORMAT_OPTIONS=("--format=b[height>0]/b")
+# xklb is made to go through a whole list again and again. It leaves a video
+# alone once its count of tries reaches --download-retries, 2 by default, and
+# for --retry-delay, 14 days by default, after a failed try. Here each run is
+# one request for one video. Adding a video again counts as a try too, so the
+# count is lifted for every try, and the delay for the second and third.
+TRIES_OPTIONS=(--download-retries=99)
+RETRY_OPTIONS=("--retry-delay=1 second")
 
 # xklb (library) passes all these options straight to yt-dlp. Recent versions
 # of Python 3.12+ require option values to be specified using "=" instead of
@@ -45,7 +83,7 @@ if ! printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0' > /dev/null;
     exit 1
 fi
 mapfile -d '' -t YT_DLP_EXTRA_OPTIONS < <(printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0')
-YT_DLP_OPTIONS=(--write-thumbnail --live --live-from-start "-o${OUTTMPL}" "${FORMAT_OPTIONS[@]}" "${YT_DLP_EXTRA_OPTIONS[@]}")
+YT_DLP_OPTIONS=(--write-thumbnail --live --live-from-start "-o${OUTTMPL}" "${FORMAT_OPTIONS[@]}")
 XKLB_EXTRACTOR_CONFIG="${XKLB_EXTRACTOR_CONFIG:-}"
 TUBEADD_OPTIONS=()
 if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
@@ -71,14 +109,7 @@ match_pattern() {
     return 1
 }
 
-mkdir -p ${TMP_DOWNLOADS_DIR}
-
-# Function to log messages e.g. w/ level "Info", "Debug" or "Error"
-log() {
-    local level=$1
-    local message=$2
-    echo "$(date +'%Y-%m-%d %H:%M:%S') - [$level] $message" | tee -a ${LOG_FILE}
-}
+mkdir -p "${TMP_DOWNLOADS_DIR}"
 
 if [ $# -ne 2 ]; then
     log "Error" "Two arguments are required. Please provide a command (tubeadd/dl/search) and a URL or search term."
@@ -118,7 +149,8 @@ log "Info" "Using yt-dlp $(yt-dlp --version)"
 if [[ $XKLB_INTERNAL_CMD == "tubeadd" ]]; then
     xklb_full_cmd=(lb database add video "${XKLB_DB_FILE}" "${URL_OR_SEARCH_TERM}" --force "${TUBEADD_OPTIONS[@]}" "${VERBOSITY[@]}")
 elif [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
-    xklb_full_cmd=(lb download --db "${XKLB_DB_FILE}" --video --include "${URL_OR_SEARCH_TERM}" --subs "${YT_DLP_OPTIONS[@]}" "${VERBOSITY[@]}")
+    # --exact keeps xklb from taking every row whose address holds the requested one
+    xklb_full_cmd=(lb download --db "${XKLB_DB_FILE}" --video --include "${URL_OR_SEARCH_TERM}" --exact "${TRIES_OPTIONS[@]}" "${VERBOSITY[@]}" --subs "${YT_DLP_OPTIONS[@]}")
 elif [[ $XKLB_INTERNAL_CMD == "search" ]]; then
     xklb_full_cmd=(lb database search "${XKLB_DB_FILE}" media "${URL_OR_SEARCH_TERM}")
 else
@@ -126,26 +158,108 @@ else
     exit 1
 fi
 
-log "Info" "Running xklb command: ${xklb_full_cmd[*]}"
+# The requested video, by its row in xklb's database:
+#   video state  "downloaded" with its file on disk, "pending" while it has not
+#                come, else nothing
+#   video tidy   once it came after a failed try, removes from its folder the
+#                files with its id written from the first try on and before the
+#                last one, except those named like it, and the failed try's
+#                error from its row. The time a file was written is its change
+#                time, since yt-dlp and FFmpeg may set an earlier modification
+#                time. A backup may move it, so the id is asked for too
+video() {
+    python3 - "$1" "${XKLB_DB_FILE}" "${URL_OR_SEARCH_TERM}" "${STARTED}" "${LAST_TRY}" <<'PYTHON'
+import os
+import sqlite3
+import sys
 
-# >(...) "process substitution" explained at https://unix.stackexchange.com/a/324170
-# 1>&2 redirect back-to-STDERR to avoid nested (repeat) logging, explained at https://stackoverflow.com/a/15936384
-"${xklb_full_cmd[@]}" \
-    > >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Info" "$line"; fi; done) \
-    2> >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Debug" "$line" 1>&2; fi; done) &
-# 2024-01-11: HOW THIS WORKS...
-# 0) xklb sends a flood of yt-dlp status message lines like "downloading  59.8%    2.29MiB/s" to STDERR.
-# 1) Then, "2> >(...)" reroutes (only those raw lines!) to STDIN, instead of logging them (as "Debug" lines).
-# 2) Then, upon receiving them at STDIN, "> >(...)" again prevents (only those raw lines!) from being logged (as "Info" messages).
-# 3) Then, cps/tasks/download.py uses an equivalent Python REGEX to flag (only these raw lines! yes a 3rd time!)
-#    parsing them to send "percentage download progress" info along to the "Tasks" view in the web front-end:
-#    https://github.com/iiab/calibre-web/blob/870bf6d35f890712f44ce711f3f8f6b541ccf1fe/cps/tasks/download.py#L46
+action, database, url, started, last_try = sys.argv[1:]
+con = sqlite3.connect(database)
+paths = [path for path, in con.execute("SELECT path FROM media WHERE webpath = ?", (url,))]
+videos = [path for path in paths if os.path.isfile(path)]
 
-pid=$!
+if action == "state":
+    if videos:
+        print("downloaded")
+    elif any(path.startswith("http") for path in paths):
+        print("pending")
+elif videos:
+    con.execute("UPDATE media SET error = NULL WHERE webpath = ?", (url,))
+    con.commit()
+    folder, video = os.path.split(videos[0])
+    stem = os.path.splitext(video)[0]
+    # _[id] at the end of the name, or all of a name without it
+    mark = "".join(stem.rpartition("_[")[1:])
+    for name in os.listdir(folder):
+        file = os.path.join(folder, name)
+        if mark in name and os.path.splitext(name)[0] != stem and os.path.isfile(file):
+            if float(started) <= os.path.getctime(file) < float(last_try):
+                os.remove(file)
+PYTHON
+}
 
-# Wait for background process to complete
-wait $pid
-rc=$?
+run_xklb() {
+    log "Info" "Running xklb command: $*"
+
+    # >(...) "process substitution" explained at https://unix.stackexchange.com/a/324170
+    # 1>&2 redirect back-to-STDERR to avoid nested (repeat) logging, explained at https://stackoverflow.com/a/15936384
+    "$@" \
+        > >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Info" "$line"; fi; done) \
+        2> >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Debug" "$line" 1>&2; fi; done) &
+    # 2024-01-11: HOW THIS WORKS...
+    # 0) xklb sends a flood of yt-dlp status message lines like "downloading  59.8%    2.29MiB/s" to STDERR.
+    # 1) Then, "2> >(...)" reroutes (only those raw lines!) to STDIN, instead of logging them (as "Debug" lines).
+    # 2) Then, upon receiving them at STDIN, "> >(...)" again prevents (only those raw lines!) from being logged (as "Info" messages).
+    # 3) Then, cps/tasks/download.py uses an equivalent Python REGEX to flag (only these raw lines! yes a 3rd time!)
+    #    parsing them to send "percentage download progress" info along to the "Tasks" view in the web front-end:
+    #    https://github.com/iiab/calibre-web/blob/870bf6d35f890712f44ce711f3f8f6b541ccf1fe/cps/tasks/download.py#L46
+
+    # Wait for background process to complete
+    wait $!
+}
+
+# The operator's options come last, so they win: yt-dlp keeps the last value of
+# most options, and sorts by the last --format-sort first
+run_download() {
+    run_xklb "${xklb_full_cmd[@]}" "$@" "${YT_DLP_EXTRA_OPTIONS[@]}"
+    rc=$?
+}
+
+# xklb ends with code 0 even when the video did not come. When this run wrote
+# something all the same, e.g. the picture without its sound, the download is
+# tried again. Uploads to Calibre-Web, which may pass through calibre_web in the
+# same folder, are no sign of it.
+stopped_midway() {
+    [[ $rc -eq 0 && $(video state) == "pending" &&
+        -n $(cd "${TMP_DOWNLOADS_DIR}" && find . -path ./calibre_web -prune -o -type f -newerct "@${STARTED}" -print -quit) ]]
+}
+
+try_again() {
+    log "Info" "The video did not come. Trying again${1:+ with $*}."
+    # Longer than --retry-delay, which xklb counts in whole seconds
+    sleep 2
+    LAST_TRY=$(date +%s.%N)
+    run_download "${RETRY_OPTIONS[@]}" "$@"
+}
+
+if [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
+    STARTED=$(date +%s.%N)
+    run_download
+    if stopped_midway; then
+        try_again
+        if stopped_midway; then
+            try_again "${COMBINED_FORMAT_OPTIONS[@]}"
+        fi
+        video tidy
+    fi
+    if [[ $rc -eq 0 && $(video state) != "downloaded" ]]; then
+        log "Error" "No video was downloaded from ${URL_OR_SEARCH_TERM}"
+        rc=1
+    fi
+else
+    run_xklb "${xklb_full_cmd[@]}"
+    rc=$?
+fi
 
 # Check return code (exit status)
 if [ $rc -eq 0 ]; then
