@@ -24,6 +24,7 @@
     <link href="{{ url_for('static', filename='css/upload.css') }}" rel="stylesheet" media="screen">
     <link href="{{ url_for('static', filename='css/bootstrap-icons.min.css') }}" rel="stylesheet" media="screen">
     <link href="{{ url_for('static', filename='css/standard.css') }}" rel="stylesheet" media="screen">
+    <link href="{{ url_for('static', filename='css/media-covers.css') }}" rel="stylesheet" media="screen">
   </head>
   <body class="{{ page }} {{ bodyClass }}">
     <!-- Static navbar -->
@@ -202,6 +203,7 @@
     <script src="{{ url_for('static', filename='js/uploadprogress.js') }}"> </script>
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
     <script src="{{ url_for('static', filename='js/standard.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/media-covers.js') }}"></script>
     {% block js %}{% endblock %}
   </body>
 </html>
