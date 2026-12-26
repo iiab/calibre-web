@@ -380,7 +380,7 @@ def edit_selected_books():
     authors = d.get('authors')
     categories = d.get('categories')
     series = d.get('series')
-    languages = d.get('languages')
+    languages = (d.get('languages') or '').strip(' ,')
     publishers = d.get('publishers')
     rating = d.get('rating')
     comments = d.get('comments')
@@ -1482,7 +1482,7 @@ def edit_book_comments(comments, book):
 
 def edit_book_languages(languages, book, upload_mode=False, invalid=None):
     if languages is not None:
-        input_languages = languages.split(',')
+        input_languages = [lang for lang in languages.split(',') if lang.strip()]
         unknown_languages = []
         if not upload_mode:
             input_l = isoLanguages.get_language_code_from_name(get_locale(), input_languages, unknown_languages)

@@ -243,7 +243,7 @@ $(function() {
             queryTokenizer: (query) => [query],
             remote: {url: getPath() + "/get_languages_json?q=%QUERY", wildcard: "%QUERY"}
         });
-        $("#languages_input").typeahead({highlight: true}, {
+        $("#languages_input").typeahead({highlight: true, hint: false}, {
             name: "languages",
             display: "name",
             source: function(query, syncResults, asyncResults) {
@@ -306,7 +306,12 @@ $(function() {
                 $("#flash_danger").remove();
 
                 if (!jQuery.isEmptyObject(data)) {
+                    const messages = new Set();
                     data.forEach(function(item) {
+                        if (messages.has(item.msg)) {
+                            return;
+                        }
+                        messages.add(item.msg);
                         if (item.success === true) {
                             result = "success";
                         } else {
