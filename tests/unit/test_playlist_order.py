@@ -1,0 +1,226 @@
+import os
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+import cps
+
+cps.cli_param.gd_path = os.devnull
+
+from cps.services.worker import STAT_CANCELLED, STAT_FAIL, STAT_FINISH_SUCCESS
+from cps.tasks import metadata_extract
+
+COURSE = "https://www.youtube.com/playlist?list=PL1"
+OTHER = "https://www.youtube.com/playlist?list=PL2"
+LIMIT = 3
+
+
+def url(name):
+    return f"https://www.youtube.com/watch?v={name}"
+
+
+class Site:
+    """Stands in for lb-wrapper, and writes to a real download database by the rules of xklb"""
+    def __init__(self, database):
+        self.database = database
+        self.playlists = {}     # address: names of its videos
+        self.videos = {}        # name: (views, days since upload), or None for a video the site refuses
+        self.stored_as = {}     # address: the address its playlist is stored under, or None for one without an id
+        self.refused = []       # addresses that cannot be listed
+        self.ids = {}           # name: its id, where that is not in its address
+        self.looked_up = []
+        self.worker = SimpleNamespace(tasks=[])
+
+    def lb_wrapper(self, task, args):
+        address = args[2]
+        with sqlite3.connect(self.database) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE)")
+            conn.execute("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, playlists_id INTEGER, "
+                         "duration INTEGER, time_uploaded INTEGER, path TEXT, UNIQUE (playlists_id, path))")
+            if address in self.refused:
+                return None
+            if not conn.execute("SELECT 1 FROM pragma_table_info('media') WHERE name = 'webpath'").fetchone():
+                for column in ("webpath TEXT", "extractor_id TEXT", "view_count INTEGER"):
+                    conn.execute(f"ALTER TABLE media ADD COLUMN {column}")
+            if address in self.playlists:
+                task.is_playlist = True
+                task.shelf_title = "Course"
+                stored_as = self.stored_as.get(address, address)
+                for name in self.playlists[address]:
+                    # the listing ends at a video the playlist holds already
+                    if conn.execute("SELECT 1 FROM media JOIN playlists ON playlists.id = playlists_id WHERE playlists.path = ? "
+                                    "AND ? IN (media.path, webpath)", (stored_as, url(name))).fetchone():
+                        break
+                    if stored_as:
+                        conn.execute("INSERT OR IGNORE INTO playlists (path) VALUES (?)", (stored_as,))
+                    self.add(conn, name, stored_as)
+            else:
+                name = address.split("v=")[1]
+                self.add(conn, name, None)
+                self.looked_up.append(name)
+                if self.videos[name]:
+                    views, days = self.videos[name]
+                    uploaded = datetime.now(timezone.utc) - timedelta(days=days, hours=1)
+                    conn.execute("UPDATE media SET view_count = ?, time_uploaded = ? WHERE path = ?",
+                                 (views, int(uploaded.timestamp()), address))
+        return object()
+
+    def add(self, conn, name, playlist):
+        # a video that is listed already keeps its row, and the row its place
+        if not conn.execute("SELECT 1 FROM media WHERE path = ?", (url(name),)).fetchone():
+            conn.execute("INSERT INTO media (path, webpath, duration, extractor_id) VALUES (?, ?, 60, ?)",
+                         (url(name), url(name), self.ids.get(name, name)))
+        if playlist:
+            conn.execute("UPDATE media SET playlists_id = (SELECT id FROM playlists WHERE path = ?) WHERE path = ?", (playlist, url(name)))
+
+    def request(self, address):
+        """The videos the request sends to the download queue, in order"""
+        before = len(self.worker.tasks)
+        task = metadata_extract.TaskMetadataExtract("", address, "Admin")
+        task.run(self.worker)
+        assert task.error is None
+        assert task.stat == (STAT_FAIL if address in self.refused else STAT_FINISH_SUCCESS)
+        return [item.task.media_url.split("v=")[1] for item in self.worker.tasks[before:]]
+
+    def download(self):
+        """The waiting downloads end, each with its file in the library"""
+        with sqlite3.connect(self.database) as conn:
+            for item in self.worker.tasks:
+                item.task.stat = STAT_FINISH_SUCCESS
+                conn.execute("UPDATE media SET path = ?, webpath = path || '&timestamp=1' WHERE path = ?",
+                             ("/library/" + item.task.media_url.split("v=")[1], item.task.media_url))
+
+    def pending(self):
+        with sqlite3.connect(self.database) as conn:
+            return [name for name, in conn.execute("SELECT extractor_id FROM media WHERE path LIKE 'http%' ORDER BY id")]
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    made = Site(str(tmp_path / "xklb-metadata.db"))
+    monkeypatch.setattr(metadata_extract, "XKLB_DB_FILE", made.database)
+    monkeypatch.setattr(metadata_extract, "MAX_VIDEOS_PER_DOWNLOAD", LIMIT)
+    monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
+    monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_execute_subprocess",
+                        lambda task, args: made.lb_wrapper(task, args))
+    monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_create_shelf", lambda task: None)
+    monkeypatch.setattr(metadata_extract.WorkerThread, "add",
+                        lambda user, task: made.worker.tasks.append(SimpleNamespace(task=task)))
+    # the last lesson has the most views per day
+    made.playlists[COURSE] = ["lesson-1", "lesson-2", "lesson-3"]
+    made.videos.update({"lesson-1": (10, 10), "lesson-2": (500, 10), "lesson-3": (9000, 10)})
+    # views per day: a 10, b 50, c 5, d 300
+    made.playlists[OTHER] = ["a", "b", "c", "d"]
+    made.videos.update({"a": (100, 10), "b": (1000, 20), "c": (2000, 400), "d": (600, 2)})
+    return made
+
+
+def test_playlist_within_the_limit_keeps_its_order(site):
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+    assert site.looked_up == []
+
+
+def test_longer_playlist_keeps_the_most_watched_per_day(site):
+    assert site.request(OTHER) == ["d", "b", "a"]
+    assert site.looked_up == ["a", "b", "c", "d"]
+
+
+def test_refused_video_of_a_longer_playlist_comes_last(site):
+    site.videos["d"] = None
+    assert site.request(OTHER) == ["b", "a", "c"]
+
+
+def test_videos_over_the_limit_stay_out_of_the_next_playlist(site):
+    site.request(OTHER)
+    site.download()
+    assert site.pending() == ["c"]
+
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_cancelled_video_takes_its_place_in_its_playlist(site):
+    assert site.request(url("lesson-3")) == ["lesson-3"]
+    site.worker.tasks[0].task.stat = STAT_CANCELLED
+
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_playlist_leaves_alone_what_waits_for_another_request(site):
+    site.playlists[OTHER] = ["lesson-3", "a", "lesson-2"]
+    assert site.request(OTHER) == ["lesson-3", "a", "lesson-2"]
+
+    # lesson-2 and lesson-3 are on both lists, and a only waits
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+    assert site.pending() == ["a", "lesson-1", "lesson-2", "lesson-3"]
+
+
+@pytest.mark.parametrize("stored_as", [None, COURSE + "&own"], ids=["without an id", "under another address"])
+def test_playlist_is_listed_whole_while_its_videos_wait(site, stored_as):
+    site.stored_as[COURSE] = stored_as
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_single_video_leaves_alone_what_waits_for_another_request(site):
+    site.request(COURSE)
+    assert site.request(url("a")) == ["a"]
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3", "a"]
+
+
+def test_request_that_cannot_be_listed_leaves_alone_what_waits(site):
+    site.request(COURSE)
+    site.refused.append(OTHER)
+    assert site.request(OTHER) == []
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_first_request_of_all_cannot_be_listed(site):
+    site.refused.append(OTHER)
+    assert site.request(OTHER) == []
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_request_that_stopped_halfway_leaves_alone_what_waits(site, monkeypatch):
+    site.request(COURSE)
+    with monkeypatch.context() as broken:
+        broken.setattr(metadata_extract.TaskMetadataExtract, "_remove_shorts_from_db", lambda *args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            site.request(OTHER)
+    assert site.pending()[:3] == ["lesson-1", "lesson-2", "lesson-3"]
+
+
+def test_request_waits_for_a_busy_database(site, monkeypatch):
+    site.request(COURSE)
+    listed = site.lb_wrapper
+
+    def then_busy(task, args):
+        done = listed(task, args)
+        other = sqlite3.connect(site.database, check_same_thread=False, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        threading.Timer(6, other.close).start()  # longer than the 5 seconds sqlite3 waits by itself
+        return done
+
+    monkeypatch.setattr(site, "lb_wrapper", then_busy)
+    assert site.request(url("a")) == ["a"]
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3", "a"]
+
+
+def test_video_whose_address_does_not_hold_its_id(site):
+    site.ids["a"] = "97"
+    assert site.request(url("a")) == ["a"]
+
+
+def test_texts_go_with_their_video(site):
+    site.request(OTHER)
+    with sqlite3.connect(site.database) as conn:
+        conn.execute("CREATE TABLE captions (media_id INTEGER, text TEXT)")
+        conn.execute("INSERT INTO captions SELECT id, extractor_id FROM media")
+    site.download()
+
+    site.request(COURSE)
+    with sqlite3.connect(site.database) as conn:
+        assert [text for text, in conn.execute("SELECT text FROM captions ORDER BY text")] == ["a", "b", "d"]
