@@ -209,8 +209,9 @@ def media():
             return jsonify(response), 500
 
 
-# Called by the download task, in a request context of its own, as the user who asked for the video
-def move_mediafile(requested_file):
+# Called by the download task, in a request context of its own, as the user who asked for the video.
+# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave.
+def move_mediafile(requested_file, **reported):
     log.info("Requested file: %s", requested_file)
     requested_file = open(requested_file, "rb")
     requested_file.filename = os.path.basename(requested_file.name)
@@ -227,6 +228,7 @@ def move_mediafile(requested_file):
         meta, error = file_handling_on_upload(requested_file)
         if error:
             raise ValueError(" ".join(get_flashed_messages()))
+        meta = meta._replace(**{field: value for field, value in reported.items() if value})
 
         (
             db_book,
@@ -990,7 +992,7 @@ def prepare_authors(authr, calibre_path, gdrive=False):
         input_authors = [_('Unknown')]  # prevent empty Author
 
     for in_aut in input_authors:
-        renamed_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name).ilike(in_aut)).first()
+        renamed_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name) == func.lower(in_aut)).first()
         # The custom lower() SQL function transliterates via unidecode (see cps.db.lcase), so the
         # case-insensitive lookup above also matches accent- or homophone-twins with a genuinely
         # different name (e.g. "José Luis Corral"/"Jose Luis Corral", "姚尧"/"妖妖"). Only treat the
@@ -1055,7 +1057,7 @@ def prepare_authors_on_upload(title, authr):
     db_author = None
     for inp in input_authors:
         # stored_author = calibre_db.session.query(db.Authors).filter(db.Authors.name == inp).first()
-        stored_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name).ilike(inp)).first()
+        stored_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name) == func.lower(inp)).first()
         if not stored_author:
             if not db_author:
                 db_author = db.Authors(inp, helper.get_sorted_author(inp), "")
@@ -1495,7 +1497,8 @@ def edit_book_languages(languages, book, upload_mode=False, invalid=None):
             else:
                 raise ValueError(_("'%(langname)s' is not a valid language", langname=lang))
         # ToDo: Not working correct
-        if upload_mode and len(input_l) == 1:
+        # A download keeps the language its site reports
+        if upload_mode and len(input_l) == 1 and not g.get("media_task"):
             # If the language of the file is excluded from the users view, it's not imported, to allow the user to view
             # the book it's language is set to the filter language
             if input_l[0] != current_user.filter_language() and current_user.filter_language() != "all":
@@ -1852,7 +1855,7 @@ def add_objects(db_book_object, db_object, db_session, db_type, add_elements):
     for add_element in add_elements:
         # check if an element with that name exists
         changed = True
-        db_element = db_session.query(db_object).filter((func.lower(db_filter).ilike(add_element))).all()
+        db_element = db_session.query(db_object).filter(func.lower(db_filter) == func.lower(add_element)).all()
         # if no element is found add it
         if not db_element:
             if db_type == 'author':

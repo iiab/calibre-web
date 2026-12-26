@@ -1,25 +1,33 @@
+import json
 import os
 import re
 import select
 import sqlite3
 import sys
+from tempfile import NamedTemporaryFile
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 from datetime import timezone
 from flask import g
 from markupsafe import escape, Markup
 from sqlalchemy import func
-from cps import app, ub
+from cps import app, isoLanguages, ub
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO, LB_WRAPPER
+from cps.file_helper import get_temp_dir
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.subproc_wrapper import process_open
 from .. import logger
 from time import sleep
+from urllib.parse import urlsplit
 
 log = logger.create()
 
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
+# Two-letter codes ISO 639-1 has replaced, which sites still send
+REPLACED_LANGUAGE_CODES = {"iw": "he", "in": "id", "ji": "yi", "jw": "jv", "mo": "ro"}
+# ISO 639-2's codes for no language, several, one without a code, or one not known
+NO_LANGUAGE_CODES = ("zxx", "mul", "mis", "und")
 
 
 def lb_wrapper_env():
@@ -43,6 +51,53 @@ def format_duration(seconds):
     minutes, seconds = divmod(int(float(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def read_video_record(record_file, media_url):
+    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file, one for each
+    download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
+    holds this one. Empty when there is no line for the video."""
+    video_record = {}
+    for line in record_file:
+        try:
+            record = json.loads(line)
+        except ValueError as error:
+            log.warning("A line on a downloaded video can't be read: %s", error)
+            continue
+        if record.get("original_url") == media_url:
+            video_record = record
+    return video_record
+
+
+def book_language(language):
+    """A language as a site reports it ("fr", "en-US", "fre"), as the ISO 639-3 code a book takes, or "" """
+    tag = str(language or "").lower().replace("_", "-").split("-")[0]
+    code = isoLanguages.get_lang3(REPLACED_LANGUAGE_CODES.get(tag, tag))
+    return code if code not in NO_LANGUAGE_CODES and isoLanguages.get(part3=code) else ""
+
+
+def video_author(record):
+    """Who published the video on its site, spelled as there, or "" where the site names nobody"""
+    name = str(record.get("uploader") or record.get("channel") or record.get("uploader_id") or "")
+    # For a page it has no name for, yt-dlp may give the address as the uploader
+    if name.lower() == "unknown" or name.removeprefix("www.") == record.get("webpage_url_domain"):
+        return ""
+    return name.replace("|", "\uff5c")  # the full-width one, since Calibre-Web shows a plain one as a comma
+
+
+def video_publisher(record):
+    """The site by yt-dlp's name for it, such as "Youtube", or by its address where yt-dlp has no name for it"""
+    site = record.get("extractor_key")
+    if site and site not in ("Generic", "HTML5MediaEmbed"):
+        return str(site)
+    address = urlsplit("//{}".format(record.get("webpage_url_domain") or ""))
+    return (address.hostname or "").removeprefix("www.")
+
+
+def video_date(record):
+    """The day the video came out, "20261201" in the record, as "2026-12-01", or "" """
+    day = str(record.get("release_date") or record.get("upload_date") or "")
+    return "{}-{}-{}".format(day[:4], day[4:6], day[6:]) if day else ""
 
 
 class TaskDownload(CalibreTask):
@@ -74,9 +129,11 @@ class TaskDownload(CalibreTask):
             subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
+            record_file = NamedTemporaryFile("r", suffix=".json", dir=get_temp_dir())
+
             # Execute the download process using process_open
             try:
-                p = process_open(subprocess_args, env=lb_wrapper_env(), newlines=True)
+                p = process_open(subprocess_args, env={**lb_wrapper_env(), "VIDEO_RECORD": record_file.name}, newlines=True)
 
                 # Define the patterns for the subprocess output
                 # Equivalent Regex's: https://github.com/iiab/calibre-web/blob/8684ffb491244e15ab927dfb390114240e483eb3/scripts/lb-wrapper#L59-L60
@@ -154,7 +211,11 @@ class TaskDownload(CalibreTask):
                         return
 
                     self.message = self.message + "\n" + f"Almost done..."
-                    book_id, book_title, new_video_path = self._add_to_library(requested_file)
+                    video_record = read_video_record(record_file, self.media_url)
+                    book_id, book_title, new_video_path = self._add_to_library(
+                        requested_file, languages=book_language(video_record.get("language")),
+                        author=video_author(video_record), publisher=video_publisher(video_record),
+                        pubdate=video_date(video_record))
                     # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                     file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
                     self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
@@ -178,6 +239,7 @@ class TaskDownload(CalibreTask):
                 self._set_failure(Markup("{} failed to download: {}").format(self.media_url_link, error or e))
 
             finally:
+                record_file.close()  # deletes it
                 self.end_time = datetime.now(timezone.utc)
                 if self.progress == 1.0:
                     self.stat = STAT_FINISH_SUCCESS
@@ -188,7 +250,7 @@ class TaskDownload(CalibreTask):
         else:
             log.info("No media URL provided - skipping download task")
 
-    def _add_to_library(self, requested_file):
+    def _add_to_library(self, requested_file, **reported):
         """Add the downloaded file to the library, and to the playlist's shelf, as the user who asked for it"""
         from cps.editbooks import move_mediafile  # editbooks imports this module
         ub_session = ub.init_db_thread()
@@ -197,7 +259,7 @@ class TaskDownload(CalibreTask):
             with app.test_request_context():
                 g._login_user = user  # the upload code reads current_user
                 g.media_task = True
-                book_id, book_title, book_path = move_mediafile(requested_file)
+                book_id, book_title, book_path = move_mediafile(requested_file, **reported)
             if self.shelf_id is not None:
                 # The book is in the library by now: a shelf that is gone or busy does not undo the download
                 try:

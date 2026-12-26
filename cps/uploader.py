@@ -289,11 +289,9 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                 if row is not None:
                     video_url = row['webpath']
                     title = row['title']
-                    author = row['path'].split('/calibre-web/')[1].split('/')[1].replace('_', ' ')
-                    publisher = row['path'].split('/calibre-web/')[1].split('/')[0].replace('_', ' ')
                     # example of time_uploaded: 1696464000
                     pubdate = row['time_uploaded']
-                    pubdate = datetime.datetime.fromtimestamp(pubdate).strftime('%Y-%m-%d %H:%M:%S')
+                    pubdate = datetime.datetime.fromtimestamp(pubdate).strftime('%Y-%m-%d %H:%M:%S') if pubdate else ''
                     # find cover file
                     video_stem = os.path.splitext(os.path.basename(row['path']))[0]
                     cover_file_path = None
@@ -320,14 +318,14 @@ def video_metadata(tmp_file_path, original_file_name, original_file_extension):
                         file_path=tmp_file_path,
                         extension=original_file_extension,
                         title=title,
-                        author=author,
+                        author=_('Unknown'),
                         cover=cover_file_path,
                         description=description,
                         tags='',
                         series="",
                         series_id="",
                         languages="",
-                        publisher=publisher,
+                        publisher="",
                         pubdate=pubdate,
                         identifiers=[])
                     return meta
