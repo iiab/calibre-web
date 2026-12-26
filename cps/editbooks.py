@@ -209,8 +209,9 @@ def media():
             return jsonify(response), 500
 
 
-# Called by the download task, in a request context of its own, as the user who asked for the video
-def move_mediafile(requested_file):
+# Called by the download task, in a request context of its own, as the user who asked for the video.
+# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave.
+def move_mediafile(requested_file, **reported):
     log.info("Requested file: %s", requested_file)
     requested_file = open(requested_file, "rb")
     requested_file.filename = os.path.basename(requested_file.name)
@@ -227,6 +228,7 @@ def move_mediafile(requested_file):
         meta, error = file_handling_on_upload(requested_file)
         if error:
             raise ValueError(" ".join(get_flashed_messages()))
+        meta = meta._replace(**{field: value for field, value in reported.items() if value})
 
         (
             db_book,
@@ -1495,7 +1497,8 @@ def edit_book_languages(languages, book, upload_mode=False, invalid=None):
             else:
                 raise ValueError(_("'%(langname)s' is not a valid language", langname=lang))
         # ToDo: Not working correct
-        if upload_mode and len(input_l) == 1:
+        # A download keeps the language its site reports
+        if upload_mode and len(input_l) == 1 and not g.get("media_task"):
             # If the language of the file is excluded from the users view, it's not imported, to allow the user to view
             # the book it's language is set to the filter language
             if input_l[0] != current_user.filter_language() and current_user.filter_language() != "all":
