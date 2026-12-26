@@ -54,6 +54,12 @@ def test_upload_takes_the_shown_language_a_book_has(library, monkeypatch):
     assert languages_in(library) == ["deu"]
 
 
+def test_upload_takes_the_shown_language_a_book_has_without_a_known_name(library, monkeypatch):
+    library.add(db.Languages("qaa"))
+
+    assert upload(library, monkeypatch, "fra", shown="qaa") == ["qaa"]
+
+
 @pytest.mark.parametrize("shown", ["all", "eng"])
 def test_upload_keeps_its_language_when_its_user_shows_it(library, monkeypatch, shown):
     assert upload(library, monkeypatch, "eng", shown=shown) == ["eng"]
