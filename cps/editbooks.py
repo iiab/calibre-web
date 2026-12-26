@@ -1494,6 +1494,9 @@ def edit_book_languages(languages, book, upload_mode=False, invalid=None):
                 invalid.append(lang)
             else:
                 raise ValueError(_("'%(langname)s' is not a valid language", langname=lang))
+        if unknown_languages and not upload_mode:
+            # With a wrong name, the book keeps its languages
+            return False
         # ToDo: Not working correct
         if upload_mode and len(input_l) == 1:
             # If the language of the file is excluded from the users view, it's not imported, to allow the user to view
