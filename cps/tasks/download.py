@@ -3,13 +3,14 @@ import re
 import select
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 from datetime import timezone
 from flask import g
 from markupsafe import escape, Markup
 from sqlalchemy import func
-from cps import app, ub
+from cps import app, config, db, ub
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO, LB_WRAPPER
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
@@ -20,6 +21,7 @@ from time import sleep
 log = logger.create()
 
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
+DB_TIMEOUT = 30  # seconds to wait while another program holds the download database, as lb does
 
 
 def lb_wrapper_env():
@@ -71,6 +73,12 @@ class TaskDownload(CalibreTask):
         self.progress = 0
 
         if self.media_url:
+            if self._already_in_library():
+                self.end_time = datetime.now(timezone.utc)
+                self.progress = 1.0
+                self.stat = STAT_FINISH_SUCCESS
+                return
+
             subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
@@ -146,7 +154,6 @@ class TaskDownload(CalibreTask):
                             ).fetchone()
                             if media_row:
                                 conn.execute("DELETE FROM media WHERE id = ?", (media_row[0],))
-                                conn.execute("DELETE FROM captions WHERE media_id = ?", (media_row[0],))
                             return
                     except sqlite3.Error as db_error:
                         log.error("An error occurred while trying to connect to the database: %s", db_error)
@@ -188,6 +195,62 @@ class TaskDownload(CalibreTask):
         else:
             log.info("No media URL provided - skipping download task")
 
+    def _already_in_library(self):
+        """Link the book of a video downloaded earlier, on the playlist's shelf too, while the library holds its file"""
+        try:
+            with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+                book = self._downloaded_book(conn)
+                if book is None:
+                    return False
+                conn.execute("DELETE FROM media WHERE path = ?", (self.media_url,))  # listed for this request
+                conn.commit()
+        except Exception as e:
+            log.error("The library was not searched for %s: %s", self.media_url, e)
+            return False
+        ub_session = ub.init_db_thread()
+        try:
+            self._add_to_shelf(ub_session, book[0])
+        finally:
+            ub_session.close()
+        self.message = Markup('{} is already in the library as <br><br><a href="book/{}">{}</a>').format(self.media_url_link, *book)
+        log.info("%s is already in the library as book %s", self.media_url, book[0])
+        return True
+
+    def _downloaded_book(self, conn):
+        """The id and title of the book that holds this video's file, by the row an earlier download left"""
+        rows = conn.execute(
+            "SELECT path, size FROM media WHERE instr(webpath, ? || '&timestamp=') = 1 AND path NOT LIKE 'http%' ORDER BY id DESC",
+            (self.media_url,),
+        ).fetchall()
+        with app.app_context():
+            for path, size in rows:
+                # A book's folder ends with its id, and an edited title or author renames the rest of it
+                book_id = re.search(r"\((\d+)\)$", os.path.dirname(path))
+                book = db.CalibreDB(app).get_book(int(book_id.group(1))) if book_id else None
+                for data in book.data if book else ():
+                    file = os.path.join(config.config_calibre_dir, book.path, f"{data.name}.{data.format.lower()}")
+                    if os.path.isfile(file) and os.path.getsize(file) == size:
+                        return book.id, book.title
+        return None
+
+    def _add_to_shelf(self, ub_session, book_id):
+        """Add the book at the end of the playlist's shelf, unless it is there already"""
+        if self.shelf_id is None:
+            return
+        # The book is in the library by now: a shelf that is gone or busy does not undo the download
+        try:
+            shelf = ub_session.query(ub.Shelf).filter(ub.Shelf.id == self.shelf_id).one()
+            on_shelf = ub_session.query(ub.BookShelf).filter(ub.BookShelf.shelf == shelf.id)
+            if on_shelf.filter(ub.BookShelf.book_id == book_id).first():
+                return
+            max_order = on_shelf.with_entities(func.max(ub.BookShelf.order)).scalar()
+            shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=(max_order or 0) + 1))
+            shelf.last_modified = datetime.now(timezone.utc)
+            ub_session.commit()
+        except Exception as e:
+            ub_session.rollback()
+            log.error("Book %s was not added to shelf %s: %s", book_id, self.shelf_id, e)
+
     def _add_to_library(self, requested_file):
         """Add the downloaded file to the library, and to the playlist's shelf, as the user who asked for it"""
         from cps.editbooks import move_mediafile  # editbooks imports this module
@@ -198,17 +261,7 @@ class TaskDownload(CalibreTask):
                 g._login_user = user  # the upload code reads current_user
                 g.media_task = True
                 book_id, book_title, book_path = move_mediafile(requested_file)
-            if self.shelf_id is not None:
-                # The book is in the library by now: a shelf that is gone or busy does not undo the download
-                try:
-                    shelf = ub_session.query(ub.Shelf).filter(ub.Shelf.id == self.shelf_id).one()
-                    max_order = ub_session.query(func.max(ub.BookShelf.order)).filter(ub.BookShelf.shelf == shelf.id).scalar()
-                    shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=(max_order or 0) + 1))
-                    shelf.last_modified = datetime.now(timezone.utc)
-                    ub_session.commit()
-                except Exception as e:
-                    ub_session.rollback()
-                    log.error("Book %s was not added to shelf %s: %s", book_id, self.shelf_id, e)
+            self._add_to_shelf(ub_session, book_id)
         finally:
             ub_session.close()
         return book_id, book_title, book_path
