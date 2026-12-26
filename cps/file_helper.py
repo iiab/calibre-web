@@ -39,9 +39,11 @@ def get_mimetype(ext):
     # overwrite some mimetypes for proper file detection
     mimes = {".fb2": "text/xml",
              ".cbz": "application/zip",
+             # libmagic reads video/x-matroska where a type table may say video/matroska: what both hold
+             ".mkv": "matroska",
              ".cbr": "application/x-rar"
              }
-    return mimes.get(ext, mimetypes.types_map[ext])
+    return mimes.get(ext) or mimetypes.types_map[ext]
 
 
 def _instance_key():
