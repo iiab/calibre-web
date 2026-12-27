@@ -3,8 +3,7 @@
    The cover macro writes the kind of each item on its picture: kind-video, kind-audio, kind-image
    or kind-book. In the standard theme a video's cover sits whole in a 16:9 box, a book's in an
    upright one, an audio file's or an image's in a square, and the box has its shape before the
-   picture arrives. caliBlur (body.blur) keeps its own tiles, and shows the covers of videos, audio
-   files and images whole. */
+   picture arrives. caliBlur (body.blur) keeps its own tiles, and shows each cover whole in them. */
 
 /* The grids of the library's own items: the lists, and the series. A tile drawn elsewhere (another
    site's books, on an author's page) keeps the box style.css gives it. */
@@ -70,6 +69,7 @@ body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
   }
 }
 
+.blur .container-fluid .book .cover span img.bs5-cover-image.kind-book,
 .blur .container-fluid .book .cover span img.bs5-cover-image.kind-video,
 .blur .container-fluid .book .cover span img.bs5-cover-image.kind-audio,
 .blur .container-fluid .book .cover span img.bs5-cover-image.kind-image {
