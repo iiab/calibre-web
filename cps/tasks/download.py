@@ -31,6 +31,8 @@ DB_TIMEOUT = 30  # seconds to wait while another program holds the download data
 REPLACED_LANGUAGE_CODES = {"iw": "he", "in": "id", "ji": "yi", "jw": "jv", "mo": "ro"}
 # ISO 639-2's codes for no language, several, one without a code, or one not known
 NO_LANGUAGE_CODES = ("zxx", "mul", "mis", "und")
+# Where lb finds a copy of a video YouTube refuses, as in scripts/lb-wrapper
+ARCHIVES = ("https://web.archive.org/", "https://ghostarchive.org/", "https://preservetube.com/")
 
 
 def lb_wrapper_env():
@@ -65,17 +67,21 @@ def format_duration(seconds):
 def read_video_record(record_file, media_url):
     """What the site reports about the video at this address, from the lines yt-dlp wrote to this file before and after
     each download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
-    holds this one. Empty when there is no line for the video."""
-    video_record = {}
+    holds this one. A copy from a web archive says what YouTube itself did not. Empty when there is no line for the video."""
+    video_record, copy_record = {}, {}
     for line in record_file:
         try:
             record = json.loads(line)
         except ValueError as error:
             log.warning("A line on a downloaded video can't be read: %s", error)
             continue
-        if record.get("original_url") == media_url:
+        address = record.get("original_url") or ""
+        if address == media_url:
             video_record.update(record)
-    return video_record
+        # An archive's address ends with the video's id on YouTube, 11 characters
+        elif address.startswith(ARCHIVES) and address[-11:] in media_url:
+            copy_record.update(record, extractor_key="Youtube")
+    return {**copy_record, **video_record}
 
 
 def book_language(language):
