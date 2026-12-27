@@ -1,6 +1,7 @@
 import re
 import sqlite3
 from datetime import datetime, timezone
+from subprocess import STDOUT
 from flask_babel import lazy_gettext as N_, gettext as _
 from markupsafe import Markup
 from cps import ub
@@ -42,24 +43,18 @@ class TaskMetadataExtract(CalibreTask):
 
     def _execute_subprocess(self, subprocess_args):
         try:
-            p = process_open(subprocess_args, env=lb_wrapper_env(), newlines=True)
-            while p.poll() is None:
-                line = p.stdout.readline()
-                if "[download] Downloading playlist:" in line:
-                    self.is_playlist = True
-                    self.shelf_title = line.split("Downloading playlist: ")[1].strip()
-                    break
-            p.wait()
-            output = []
-            if p.stdout:
-                output.extend(p.stdout.readlines())
-            if p.stderr:
-                output.extend(p.stderr.readlines())
-            for line in output:
-                match = re.search(r"ERROR:\s+(?:\[[^]]+\]\s+)?(?:[^:]+:\s+)?(?P<message>.+)$", line)
-                if match:
-                    self.extractor_error = match.group("message").strip()
-                    break
+            # Both outputs come through one pipe, read to its end: lb-wrapper stops at a pipe that is full
+            with process_open(subprocess_args, env=lb_wrapper_env(), serr=STDOUT) as p:
+                p.stdout.reconfigure(errors="replace")  # the two can cut each other's long lines inside a character
+                for line in p.stdout:
+                    if "[download] Downloading playlist:" in line:
+                        self.is_playlist = True
+                        # A channel is named first, then each of its tabs
+                        self.shelf_title = self.shelf_title or line.split("Downloading playlist: ")[1].strip()
+                    elif not self.extractor_error:
+                        match = re.search(r"ERROR:\s+(?:\[[^]]+\]\s+)?(?:[^:]+:\s+)?(?P<message>.+)$", line)
+                        if match:
+                            self.extractor_error = match.group("message").strip()
             if p.returncode != 0:
                 error = self.extractor_error or f"process exited with status {p.returncode}"
                 self._set_failure(Markup("{} failed: {}").format(self.media_url_link, error))
