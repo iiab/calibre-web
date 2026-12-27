@@ -89,7 +89,8 @@ def video_author(record):
     # For a page it has no name for, yt-dlp may give the address as the uploader
     if name.lower() == "unknown" or name.removeprefix("www.") == record.get("webpage_url_domain"):
         return ""
-    return name.replace("|", "\uff5c")  # the full-width one, since Calibre-Web shows a plain one as a comma
+    # the full-width signs, since Calibre-Web shows a plain | as a comma and takes a plain & for the start of another author
+    return name.replace("|", "\uff5c").replace("&", "\uff06")
 
 
 def video_publisher(record):

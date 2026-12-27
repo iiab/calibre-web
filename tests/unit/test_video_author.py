@@ -29,6 +29,7 @@ VIDEO = "https://example.org/watch?v=lesson"
     ({"uploader_id": "@lessons"}, "@lessons"),
     ({"uploader_id": 12345}, "12345"),
     ({"uploader": "Science | A | B"}, "Science \uff5c A \uff5c B"),  # Calibre-Web shows a plain | as a comma
+    ({"uploader": "Tom & Jerry"}, "Tom \uff06 Jerry"),  # and takes a plain & for the start of another author
     ({"uploader": "unknown"}, ""),
     ({"uploader": "www.example.org:8080", "webpage_url_domain": "example.org:8080"}, ""),
     ({"uploader": None}, ""),
