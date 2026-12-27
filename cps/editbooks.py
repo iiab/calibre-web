@@ -382,7 +382,7 @@ def edit_selected_books():
     authors = d.get('authors')
     categories = d.get('categories')
     series = d.get('series')
-    languages = d.get('languages')
+    languages = (d.get('languages') or '').strip(' ,')
     publishers = d.get('publishers')
     rating = d.get('rating')
     comments = d.get('comments')
@@ -1484,7 +1484,7 @@ def edit_book_comments(comments, book):
 
 def edit_book_languages(languages, book, upload_mode=False, invalid=None):
     if languages is not None:
-        input_languages = languages.split(',')
+        input_languages = [lang for lang in languages.split(',') if lang.strip()]
         unknown_languages = []
         if not upload_mode:
             input_l = isoLanguages.get_language_code_from_name(get_locale(), input_languages, unknown_languages)
@@ -1496,14 +1496,19 @@ def edit_book_languages(languages, book, upload_mode=False, invalid=None):
                 invalid.append(lang)
             else:
                 raise ValueError(_("'%(langname)s' is not a valid language", langname=lang))
+        if unknown_languages and not upload_mode:
+            # With a wrong name, the book keeps its languages
+            return False
         # ToDo: Not working correct
         # A download keeps the language its site reports
         if upload_mode and len(input_l) == 1 and not g.get("media_task"):
             # If the language of the file is excluded from the users view, it's not imported, to allow the user to view
             # the book it's language is set to the filter language
             if input_l[0] != current_user.filter_language() and current_user.filter_language() != "all":
-                input_l[0] = calibre_db.session.query(db.Languages). \
-                    filter(db.Languages.lang_code == current_user.filter_language()).first().lang_code
+                shown = calibre_db.session.query(db.Languages). \
+                    filter(db.Languages.lang_code == current_user.filter_language()).first()
+                input_l = [shown.lang_code] if shown else isoLanguages.get_valid_language_codes_from_code(
+                    get_locale(), [current_user.filter_language()]) or input_l
         # Remove duplicates from normalized langcodes
         input_l = helper.uniq(input_l)
         return modify_database_object(input_l, book.languages, db.Languages, calibre_db.session, 'languages')
