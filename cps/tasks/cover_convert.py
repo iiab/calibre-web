@@ -121,18 +121,21 @@ def put_right(book, folder, ready=lambda: None):
     return any(not os.path.lexists(cover) and make(source, cover, ready) is None for make, source in sources)
 
 
-def items(session):
-    """The ids of the items that say they have a cover and hold video or picture files, and nothing else"""
+def items(session, after=0):
+    """The ids of the items that say they have a cover and hold video or picture files, and nothing else,
+    from the one that follows this id"""
     another_kind = ~func.lower(db.Data.format).in_(KINDS)
-    query = session.query(db.Books.id).filter(db.Books.has_cover == 1) \
+    query = session.query(db.Books.id).filter(db.Books.id > after).filter(db.Books.has_cover == 1) \
         .filter(db.Books.data.any()).filter(~db.Books.data.any(another_kind)).order_by(db.Books.id)
     return [row[0] for row in query]
 
 
-def convert_library(session, library, stopped=lambda: False, progress=lambda share: None):
-    """Go through the library. Returns the ids of the items that changed."""
+def convert_library(session, library, stopped=lambda: False, progress=lambda share: None, after=0,
+                    reached=lambda book_id: None):
+    """Go through the library, from the item that follows the id after. Returns the ids of the items that
+    changed."""
     changed = []
-    ids = items(session)
+    ids = items(session, after)
     for position, book_id in enumerate(ids):
         if stopped():
             break
@@ -150,13 +153,15 @@ def convert_library(session, library, stopped=lambda: False, progress=lambda sha
         except Exception as ex:
             session.rollback()
             log.warning('The cover of item %s stays as it is: %s', book_id, ex)
+        reached(book_id)
         progress((position + 1) / len(ids))
     return changed
 
 
 class TaskConvertCovers(CalibreTask):
-    def __init__(self, task_message=N_('Convert the covers of videos and pictures')):
+    def __init__(self, task_message=N_('Convert the covers of videos and pictures'), after=0):
         super(TaskConvertCovers, self).__init__(task_message)
+        self.reached = after    # the id of the last item gone through
         self.changed = []
         self.gives_way = False
 
@@ -169,7 +174,7 @@ class TaskConvertCovers(CalibreTask):
                     if calibre_db.session:
                         calibre_db.create_functions(config)
                         self.changed = convert_library(calibre_db.session, config.get_book_path(),
-                                                       self.stopped, self.set_progress)
+                                                       self.stopped, self.set_progress, self.reached, self.set_reached)
                 if self.changed:
                     log.info('The covers of %s videos and pictures were put right', len(self.changed))
                     if config.schedule_generate_book_covers:
@@ -183,12 +188,15 @@ class TaskConvertCovers(CalibreTask):
             self._handleSuccess()
             if self.gives_way:
                 # the rest comes after the tasks that wait
-                WorkerThread.add(None, TaskConvertCovers(), hidden=True)
+                WorkerThread.add(None, TaskConvertCovers(after=self.reached), hidden=True)
 
     def stopped(self):
         """Cancelled, ended, another task waits, or Calibre-Web is closing: the pass ends with the item in hand"""
         self.gives_way = not WorkerThread.get_instance().queue.empty()
         return self.gives_way or self.stat in (STAT_CANCELLED, STAT_ENDED) or not threading.main_thread().is_alive()
+
+    def set_reached(self, book_id):
+        self.reached = book_id
 
     def set_progress(self, share):
         self.progress = share

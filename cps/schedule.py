@@ -87,6 +87,8 @@ def register_startup_tasks():
     scheduler = BackgroundScheduler()
 
     if scheduler:
+        # the tasks below start at the same moment: without this, each could start a worker of its own
+        WorkerThread.get_instance()
         start = config.schedule_start_time
         duration = config.schedule_duration
 

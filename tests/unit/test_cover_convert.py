@@ -632,7 +632,8 @@ def task_with(monkeypatch, changed=(), drive=False, ffmpeg=True, session=True, r
                                get_book_path=lambda: "/the/library")
     opened = SimpleNamespace(session="the session" if session else None, create_functions=lambda config: None)
 
-    def convert_library(session, library, stopped, progress):
+    def convert_library(session, library, stopped, progress, after, reached):
+        calls.after = after
         calls.library.append((session, library))
         calls.stop_asked = stopped
         calls.during()
@@ -693,14 +694,45 @@ def test_a_pass_that_was_stopped_is_not_shown_as_finished(monkeypatch, stop):
 
 def test_the_task_gives_way_to_one_that_waits_and_comes_back_after_it(monkeypatch):
     task, calls = task_with(monkeypatch, changed=[3])
-    calls.during = lambda: calls.waiting.append("a download") or calls.stop_asked()
+    task.set_reached(41)
+    calls.during = lambda: calls.waiting.append("a download") or task.set_reached(43) or calls.stop_asked()
 
     task.run(None)
+
+    assert calls.after == 41
 
     assert calls.stop_asked()
     assert task.stat == STAT_FINISH_SUCCESS
     (user, rest, hidden), = calls.added
     assert isinstance(rest, cover_convert.TaskConvertCovers) and (user, hidden) == (None, True)
+    # it goes on from the last item this one went through
+    assert rest.reached == 43
+
+
+def test_a_run_goes_on_from_the_item_it_is_given(tmp_path, monkeypatch):
+    folder = library(tmp_path, ("one", 1, ["mp4"]), ("two", 1, ["mp4"]), ("three", 1, ["mp4"]), ("four", 1, ["mp4"]))
+    seen, reached = [], []
+    monkeypatch.setattr(cover_convert, "put_right", lambda book, where, ready: seen.append(book.id))
+
+    cover_convert.convert_library(session_of(folder), str(folder), stopped=lambda: len(seen) == 2, after=1,
+                                  reached=reached.append)
+
+    assert seen == [2, 3]
+    assert reached == [2, 3]
+
+
+def test_the_worker_is_there_before_the_tasks_of_the_start(monkeypatch):
+    # they start at the same moment, and each would make a worker where there is none
+    order = []
+    monkeypatch.setattr(schedule, "WorkerThread", SimpleNamespace(get_instance=lambda: order.append("worker")))
+    monkeypatch.setattr(schedule, "BackgroundScheduler", lambda: SimpleNamespace(
+        schedule_tasks_immediately=lambda tasks: order.extend(name for _, name, _ in tasks)))
+    monkeypatch.setattr(schedule, "config", SimpleNamespace(schedule_start_time=4, schedule_duration=10))
+    monkeypatch.setattr(schedule.constants, "APP_MODE", "production")
+
+    schedule.register_startup_tasks()
+
+    assert order == ["worker", "delete temp", "convert covers"]
 
 
 def test_the_task_that_is_cancelled_while_another_waits_does_not_come_back(monkeypatch):
