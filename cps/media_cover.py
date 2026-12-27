@@ -233,28 +233,53 @@ def available():
     return shutil.which(os.getenv('FFMPEG_PATH', 'ffmpeg')) is not None
 
 
-def _write(tries, source, target):
-    """Run the tries, and put the JPEG at target once it is whole. Returns None, or why none was made
-    and target is as it was. A JPEG that cannot be put there is removed, and the error raised."""
+def _state(file_path):
+    """What changes when a file is written again or replaced: None when there is no file"""
+    try:
+        now = os.stat(file_path)
+    except OSError:
+        return None
+    return now.st_ino, now.st_size, now.st_mtime_ns
+
+
+def _write(tries, source, target, ready):
+    """Run the tries, and put the JPEG at target once it is whole and ready() has been called. Returns None,
+    or why none was made and target is as it was. A JPEG that cannot be put there is removed, and the error
+    raised."""
     made = cover_path(target)
+    before = _state(target)
     reason = _make(tries, source, made)
     if reason is None:
         try:
+            if before is not None:
+                # whoever could write the cover still can, where the system lets that be said
+                try:
+                    old = os.stat(target)
+                    shutil.copymode(target, made)
+                    os.chown(made, old.st_uid, old.st_gid)
+                except (AttributeError, OSError):
+                    pass
+            with open(made, 'rb+') as f:
+                # on the disk before it takes the place of the cover, should the power go
+                os.fsync(f.fileno())
+            ready()
+            if _state(target) != before:
+                return 'it was changed while its small copy was made'
             os.replace(made, target)
         finally:
             _remove(made)
     return reason
 
 
-def convert(picture, target):
+def convert(picture, target, ready=lambda: None):
     """Write picture to target as a small JPEG. The target may be the picture itself, rewritten in place.
     Returns None, or why the target is as it was."""
-    return _write(_picture_try(picture), picture, target)
+    return _write(_picture_try(picture), picture, target, ready)
 
 
-def frame(video, target):
+def frame(video, target, ready=lambda: None):
     """Write a frame of video to target as a small JPEG. Returns None, or why there is none."""
-    return _write(VIDEO_TRIES, video, target)
+    return _write(VIDEO_TRIES, video, target, ready)
 
 
 def for_video(video, name=None):

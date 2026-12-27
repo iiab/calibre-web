@@ -457,7 +457,61 @@ def test_a_video_without_cover_file_that_says_it_has_none_gets_none(tmp_path):
     assert os.listdir(tmp_path) == ["lesson.mp4"]
 
 
+def during_ffmpeg(monkeypatch, happens):
+    """Something that happens while FFmpeg makes the small picture"""
+    real = media_cover._make
+
+    def make_then(*arguments):
+        reason = real(*arguments)
+        happens()
+        return reason
+    monkeypatch.setattr(media_cover, "_make", make_then)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("had_one", [True, False])
+def test_a_cover_somebody_gives_the_item_in_the_meantime_stays(tmp_path, monkeypatch, had_one):
+    film(tmp_path / "lesson.mp4")
+    picture(tmp_path / "still.png", "400x300")
+    if had_one:
+        picture(tmp_path / "cover.jpg", "1280x720", ("-f", "webp"))
+    during_ffmpeg(monkeypatch, lambda: (tmp_path / "cover.jpg").write_bytes(b"chosen by hand"))
+
+    assert not cover_convert.put_right(item(1, ("lesson", "mp4"), ("still", "png")), str(tmp_path))
+
+    assert content(tmp_path / "cover.jpg") == b"chosen by hand"
+    assert sorted(os.listdir(tmp_path)) == ["cover.jpg", "lesson.mp4", "still.png"]
+
+
+@needs_ffmpeg
+def test_a_converted_cover_keeps_its_rights(tmp_path):
+    cover = picture(tmp_path / "cover.jpg", "1280x720", ("-f", "webp"))
+    os.chmod(cover, 0o664)
+
+    assert cover_convert.put_right(item(1, ("lesson", "mp4")), str(tmp_path))
+
+    assert os.stat(cover).st_mode & 0o777 == 0o664
+
+
 # The whole library
+
+@needs_ffmpeg
+def test_a_cover_whose_date_cannot_be_saved_is_converted_at_the_next_run(tmp_path, monkeypatch):
+    folder = library(tmp_path, ("lesson", 1, ["mp4"]))
+    cover = picture(folder / "lesson" / "cover.jpg", "1280x720", ("-f", "webp"))
+    before = content(cover)
+    warnings_of(monkeypatch)
+    session = session_of(folder)
+    save = session.commit
+    monkeypatch.setattr(session, "commit", lambda: (_ for _ in ()).throw(OSError("database is locked")))
+
+    assert cover_convert.convert_library(session, str(folder)) == []
+    assert content(cover) == before and stored(folder) == {1: (1, LONG_AGO)}
+
+    monkeypatch.setattr(session, "commit", save)
+    assert cover_convert.convert_library(session, str(folder)) == [1]
+    assert shape(cover) == ("mjpeg", 853, 480)
+
 
 @needs_ffmpeg
 def test_only_items_of_videos_and_pictures_alone_are_gone_through(tmp_path):
@@ -522,9 +576,10 @@ def test_an_item_no_cover_can_be_made_for_is_tried_at_each_run_and_its_record_st
 def test_one_item_that_fails_does_not_keep_the_next_from_its_turn(tmp_path, monkeypatch):
     folder = library(tmp_path, ("one", 1, ["mp4"]), ("two", 1, ["mp4"]), ("three", 1, ["mp4"]))
 
-    def put_right(book, where):
+    def put_right(book, where, ready):
         if book.id == 2:
             raise OSError("the disk is not well")
+        ready()
         return True
     monkeypatch.setattr(cover_convert, "put_right", put_right)
     warnings = warnings_of(monkeypatch)
@@ -543,7 +598,7 @@ def test_an_item_deleted_since_the_run_began_is_passed_over(tmp_path, monkeypatc
     folder = library(tmp_path, ("one", 1, ["mp4"]), ("two", 1, ["mp4"]), ("three", 1, ["mp4"]))
     seen = []
 
-    def put_right(book, where):
+    def put_right(book, where, ready):
         seen.append(book.id)
         if book.id == 1:
             with sqlite3.connect(folder / "metadata.db") as conn:
@@ -561,7 +616,7 @@ def test_an_item_deleted_since_the_run_began_is_passed_over(tmp_path, monkeypatc
 def test_a_run_that_is_stopped_goes_no_further(tmp_path, monkeypatch):
     folder = library(tmp_path, ("one", 1, ["mp4"]), ("two", 1, ["mp4"]), ("three", 1, ["mp4"]))
     seen = []
-    monkeypatch.setattr(cover_convert, "put_right", lambda book, where: seen.append(book.id))
+    monkeypatch.setattr(cover_convert, "put_right", lambda book, where, ready: seen.append(book.id))
 
     cover_convert.convert_library(session_of(folder), str(folder), stopped=lambda: len(seen) == 1)
 
@@ -570,21 +625,9 @@ def test_a_run_that_is_stopped_goes_no_further(tmp_path, monkeypatch):
 
 # The task
 
-class Cleared:
-    """Stands in for the task that removes the resized copies of one cover"""
-    ids = []
-
-    def __init__(self, book_id):
-        self.book_id = book_id
-
-    def run(self, worker_thread):
-        Cleared.ids.append(self.book_id)
-
-
 def task_with(monkeypatch, changed=(), drive=False, ffmpeg=True, session=True, resized_copies=True):
     """The task, with what it stands on replaced: settings, the library, FFmpeg, the cache of resized copies"""
     calls = SimpleNamespace(library=[], renewed=0, stop_asked=None, during=lambda: None)
-    Cleared.ids = []
     settings = SimpleNamespace(config_use_google_drive=drive, schedule_generate_book_covers=resized_copies,
                                get_book_path=lambda: "/the/library")
     opened = SimpleNamespace(session="the session" if session else None, create_functions=lambda config: None)
@@ -602,8 +645,11 @@ def task_with(monkeypatch, changed=(), drive=False, ffmpeg=True, session=True, r
     monkeypatch.setattr(cover_convert, "db", SimpleNamespace(CalibreDB=lambda app: opened))
     monkeypatch.setattr(cover_convert.media_cover, "available", lambda: ffmpeg)
     monkeypatch.setattr(cover_convert, "convert_library", convert_library)
-    monkeypatch.setattr(cover_convert, "TaskClearCoverThumbnailCache", Cleared)
     monkeypatch.setattr(cover_convert, "helper", SimpleNamespace(update_thumbnail_cache=renew))
+    calls.waiting, calls.added = [], []
+    monkeypatch.setattr(cover_convert, "WorkerThread", SimpleNamespace(
+        get_instance=lambda: SimpleNamespace(queue=SimpleNamespace(empty=lambda: not calls.waiting)),
+        add=lambda user, task, hidden=False: calls.added.append((user, task, hidden))))
     return cover_convert.TaskConvertCovers(), calls
 
 
@@ -614,8 +660,8 @@ def test_the_task_goes_through_the_library_and_renews_the_resized_copies(monkeyp
 
     assert calls.library == [("the session", "/the/library")]
     assert task.stat == STAT_FINISH_SUCCESS and task.progress == 1
-    # the copies of each changed cover are removed, and one task makes them again
-    assert Cleared.ids == [3, 5] and calls.renewed == 1
+    # one task makes the resized copies again
+    assert calls.renewed == 1
     # it stops when it is asked to
     assert task.is_cancellable and not calls.stop_asked()
     task.stat = STAT_ENDED
@@ -642,17 +688,43 @@ def test_a_pass_that_was_stopped_is_not_shown_as_finished(monkeypatch, stop):
 
     assert task.stat == stop
     # the resized copies of what it did change are renewed all the same
-    assert Cleared.ids == [3] and calls.renewed == 1
+    assert calls.renewed == 1
+
+
+def test_the_task_gives_way_to_one_that_waits_and_comes_back_after_it(monkeypatch):
+    task, calls = task_with(monkeypatch, changed=[3])
+    calls.during = lambda: calls.waiting.append("a download") or calls.stop_asked()
+
+    task.run(None)
+
+    assert calls.stop_asked()
+    assert task.stat == STAT_FINISH_SUCCESS
+    (user, rest, hidden), = calls.added
+    assert isinstance(rest, cover_convert.TaskConvertCovers) and (user, hidden) == (None, True)
+
+
+def test_the_task_that_is_cancelled_while_another_waits_does_not_come_back(monkeypatch):
+    task, calls = task_with(monkeypatch, changed=[3])
+
+    def cancel():
+        calls.waiting.append("a download")
+        task.stat = STAT_CANCELLED
+        calls.stop_asked()
+    calls.during = cancel
+
+    task.run(None)
+
+    assert calls.added == []
 
 
 def test_the_task_leaves_the_resized_copies_alone_when_nothing_changed_or_none_are_kept(monkeypatch):
     task, calls = task_with(monkeypatch, changed=[])
     task.run(None)
-    assert Cleared.ids == [] and calls.renewed == 0
+    assert calls.renewed == 0
 
     task, calls = task_with(monkeypatch, changed=[3], resized_copies=False)
     task.run(None)
-    assert Cleared.ids == [] and calls.renewed == 0
+    assert calls.renewed == 0
 
 
 @pytest.mark.parametrize("missing", ["drive", "ffmpeg", "session"])

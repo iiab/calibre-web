@@ -36,8 +36,7 @@ from flask_babel import lazy_gettext as N_
 from sqlalchemy import func
 
 from cps import app, config, constants, db, helper, logger, media_cover
-from cps.services.worker import CalibreTask, STAT_CANCELLED, STAT_ENDED
-from cps.tasks.thumbnail import TaskClearCoverThumbnailCache
+from cps.services.worker import CalibreTask, WorkerThread, STAT_CANCELLED, STAT_ENDED
 
 log = logger.create()
 
@@ -95,8 +94,9 @@ def to_convert(cover, pictures):
     return height is None or (height > media_cover.MAX_HEIGHT and copy_of(cover, pictures))
 
 
-def put_right(book, folder):
-    """Put the cover of one item right. Returns whether the item changed."""
+def put_right(book, folder, ready=lambda: None):
+    """Put the cover of one item right. ready() is called just before its file is written. Returns whether
+    the item changed."""
     cover = os.path.join(folder, 'cover.jpg')
     if not book.has_cover:
         return False
@@ -108,7 +108,7 @@ def put_right(book, folder):
     if os.path.isfile(cover):
         if not to_convert(cover, pictures):
             return False
-        reason = media_cover.convert(cover, cover)
+        reason = media_cover.convert(cover, cover, ready)
         if reason is not None:
             # a format this FFmpeg does not read may still be one a browser shows: the cover stays
             log.debug('The cover %s stays as it is: %s', cover, reason)
@@ -117,7 +117,8 @@ def put_right(book, folder):
     sources = [(media_cover.frame, video) for video in files_of(book, folder, constants.EXTENSIONS_VIDEO)]
     sources += [(media_cover.convert, picture) for picture in pictures]
     # no picture this time (sound alone, a busy machine, files that are not there): the item stays as it is
-    return any(make(source, cover) is None for make, source in sources)
+    # (nor is a cover replaced that somebody gave the item in the meantime)
+    return any(not os.path.lexists(cover) and make(source, cover, ready) is None for make, source in sources)
 
 
 def items(session):
@@ -138,10 +139,13 @@ def convert_library(session, library, stopped=lambda: False, progress=lambda sha
         try:
             # read when its turn comes: the item may have been renamed or deleted since the pass began
             book = session.query(db.Books).filter(db.Books.id == book_id).first()
-            if book is not None and put_right(book, os.path.join(library, book.path)):
-                # a new address for the cover
+
+            def date():
+                # a new address for the cover, saved before the cover is written: a library that is locked or
+                # read-only keeps both as they were, and an item cut short here is gone through again
                 book.last_modified = datetime.now(timezone.utc)
                 session.commit()
+            if book is not None and put_right(book, os.path.join(library, book.path), date):
                 changed.append(book_id)
         except Exception as ex:
             session.rollback()
@@ -154,6 +158,7 @@ class TaskConvertCovers(CalibreTask):
     def __init__(self, task_message=N_('Convert the covers of videos and pictures')):
         super(TaskConvertCovers, self).__init__(task_message)
         self.changed = []
+        self.gives_way = False
 
     def run(self, worker_thread):
         try:
@@ -168,9 +173,7 @@ class TaskConvertCovers(CalibreTask):
                 if self.changed:
                     log.info('The covers of %s videos and pictures were put right', len(self.changed))
                     if config.schedule_generate_book_covers:
-                        # the resized copies of each changed cover go, in turn, and are made again in one task
-                        for book_id in self.changed:
-                            TaskClearCoverThumbnailCache(book_id).run(worker_thread)
+                        # one task makes the resized copies again of every cover older than its item's new date
                         helper.update_thumbnail_cache()
         except Exception as ex:
             log.error('The covers of videos and pictures could not be gone through: %s', ex)
@@ -178,10 +181,14 @@ class TaskConvertCovers(CalibreTask):
             return
         if self.stat not in (STAT_CANCELLED, STAT_ENDED):
             self._handleSuccess()
+            if self.gives_way:
+                # the rest comes after the tasks that wait
+                WorkerThread.add(None, TaskConvertCovers(), hidden=True)
 
     def stopped(self):
-        """Cancelled, ended, or Calibre-Web is closing: the pass ends with the item in hand"""
-        return self.stat in (STAT_CANCELLED, STAT_ENDED) or not threading.main_thread().is_alive()
+        """Cancelled, ended, another task waits, or Calibre-Web is closing: the pass ends with the item in hand"""
+        self.gives_way = not WorkerThread.get_instance().queue.empty()
+        return self.gives_way or self.stat in (STAT_CANCELLED, STAT_ENDED) or not threading.main_thread().is_alive()
 
     def set_progress(self, share):
         self.progress = share
