@@ -3,6 +3,7 @@ import re
 import select
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 from datetime import timezone
@@ -46,6 +47,21 @@ def format_duration(seconds):
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
+def bring_waiting_back(conn):
+    """Give the videos that waited while a request was listed their address again (_set_waiting_aside in metadata_extract.py)"""
+    if not has_videos(conn) or not conn.execute("SELECT 1 FROM media WHERE path LIKE 'waiting:%'").fetchone():
+        return
+    # A video the request lists as well has a row of its own by now
+    conn.execute("DELETE FROM media WHERE path LIKE 'waiting:%' AND substr(path, 9) IN (SELECT path FROM media)")
+    conn.execute("UPDATE media SET path = substr(path, 9), webpath = substr(webpath, 9) WHERE path LIKE 'waiting:%'")
+    conn.commit()
+
+
+def has_videos(conn):
+    # xklb adds this column with the first video it lists
+    return "webpath" in [column[1] for column in conn.execute("PRAGMA table_info(media)")]
+
+
 class TaskDownload(CalibreTask):
     def __init__(self, task_message, media_url, current_user_name, shelf_id, duration, live_status):
         super(TaskDownload, self).__init__(task_message)
@@ -72,6 +88,7 @@ class TaskDownload(CalibreTask):
         self.progress = 0
 
         if self.media_url:
+            self._take_address_back()
             subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
@@ -120,7 +137,7 @@ class TaskDownload(CalibreTask):
                 p.wait()
 
                 # Database operations
-                with sqlite3.connect(XKLB_DB_FILE) as conn:
+                with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
                     try:
                         requested_file_row = conn.execute(
                             "SELECT path FROM media WHERE webpath = ? AND path NOT LIKE 'http%'",
@@ -188,6 +205,16 @@ class TaskDownload(CalibreTask):
         else:
             log.info("No media URL provided - skipping download task")
 
+    def _take_address_back(self):
+        """lb finds a video by its address, which a listing may have had to leave changed (busy database, full disk)"""
+        if not os.path.isfile(XKLB_DB_FILE):
+            return
+        try:
+            with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+                bring_waiting_back(conn)
+        except sqlite3.Error as db_error:
+            log.error("The videos set aside could not be brought back for %s: %s", self.media_url, db_error)
+
     def _add_to_library(self, requested_file):
         """Add the downloaded file to the library, and to the playlist's shelf, as the user who asked for it"""
         from cps.editbooks import move_mediafile  # editbooks imports this module
@@ -215,7 +242,7 @@ class TaskDownload(CalibreTask):
 
     def read_error_from_database(self):
         """Read the error from the database"""
-        with sqlite3.connect(XKLB_DB_FILE) as conn:
+        with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
             error_row = conn.execute(
                 "SELECT error FROM media WHERE webpath = ?",
                 (self.media_url,),
