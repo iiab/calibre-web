@@ -1,4 +1,4 @@
-/* Covers of videos, audio files and images, in the lists of the standard theme.
+/* The covers of the lists, in the standard theme.
  *
  * A browser that knows aspect-ratio gives each cover its box before the picture arrives.
  * Elsewhere the box grows when the picture arrives, so the grid is laid out again then.
@@ -23,7 +23,7 @@
 
     function arrived(event) {
         var picture = event.target;
-        if (picture.tagName === "IMG" && /\bkind-(video|audio|image)\b/.test(picture.className) && !waiting) {
+        if (picture.tagName === "IMG" && /\bkind-(video|audio|image|book)\b/.test(picture.className) && !waiting) {
             waiting = window.setTimeout(layout, 100);
         }
     }

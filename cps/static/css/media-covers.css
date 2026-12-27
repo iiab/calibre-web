@@ -1,9 +1,10 @@
-/* Covers of videos, audio files and images, in the lists.
+/* The covers of the lists, each in a box of its own shape.
 
    The cover macro writes the kind of each item on its picture: kind-video, kind-audio, kind-image
-   or kind-book. In the standard theme a video's cover sits whole in a 16:9 box, an audio file's or
-   an image's in a square, and the box has its shape before the picture arrives. A book keeps the
-   tile style.css gives it. caliBlur (body.blur) keeps its own tiles, and shows these covers whole. */
+   or kind-book. In the standard theme a video's cover sits whole in a 16:9 box, a book's in an
+   upright one, an audio file's or an image's in a square, and the box has its shape before the
+   picture arrives. caliBlur (body.blur) keeps its own tiles, and shows the covers of videos, audio
+   files and images whole. */
 
 /* The grids of the library's own items: the lists, and the series. A tile drawn elsewhere (another
    site's books, on an author's page) keeps the box style.css gives it. */
@@ -18,6 +19,7 @@ body:not(.blur) .container-fluid .book .cover span img {
   max-height: 225px;
 }
 
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-book,
 body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-video,
 body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-audio,
 body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-image {
@@ -32,7 +34,12 @@ body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-vide
   aspect-ratio: 16 / 9;
 }
 
+body:not(.blur) .container-fluid .book .cover span img.bs5-cover-image.kind-book {
+  aspect-ratio: 2 / 3;
+}
+
 /* the mark of a read item lies on the corner of the cover, and takes no room under it */
+body:not(.blur) .container-fluid .book .cover img.kind-book ~ .read,
 body:not(.blur) .container-fluid .book .cover img.kind-video ~ .read,
 body:not(.blur) .container-fluid .book .cover img.kind-audio ~ .read,
 body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
@@ -55,6 +62,11 @@ body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
     flex: 0 0 auto;
     width: 33.3333%;
     max-width: 360px;
+  }
+
+  /* the random row of the first page shows four items by default: they stay on one line */
+  body:not(.blur) .random-books .row.display-flex > .book:has(img.kind-video) {
+    width: 25%;
   }
 }
 
