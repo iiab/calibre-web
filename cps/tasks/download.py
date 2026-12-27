@@ -53,9 +53,9 @@ def format_duration(seconds):
 
 
 def read_video_record(record_file, media_url):
-    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file, one for each
-    download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
-    holds this one. Empty when there is no line for the video."""
+    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file, one before and
+    one after each download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one
+    whose address holds this one. Empty when there is no line for the video."""
     video_record = {}
     for line in record_file:
         try:
@@ -64,7 +64,7 @@ def read_video_record(record_file, media_url):
             log.warning("A line on a downloaded video can't be read: %s", error)
             continue
         if record.get("original_url") == media_url:
-            video_record = record
+            video_record.update(record)
     return video_record
 
 
@@ -187,8 +187,10 @@ class TaskDownload(CalibreTask):
 
                     self.message = self.message + "\n" + f"Almost done..."
                     video_record = read_video_record(record_file, self.media_url)
-                    book_id, book_title, new_video_path = self._add_to_library(
-                        requested_file, languages=book_language(video_record.get("language")))
+                    # The downloaded files can be in another language than the video: a dubbed one
+                    language = (book_language(video_record.get("language"))
+                                or book_language(video_record.get("video_language")))
+                    book_id, book_title, new_video_path = self._add_to_library(requested_file, languages=language)
                     # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                     file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
                     self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)

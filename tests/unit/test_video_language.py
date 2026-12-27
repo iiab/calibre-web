@@ -1,5 +1,6 @@
 """Unit tests for the language a downloaded video's book takes."""
 
+import argparse
 import json
 import os
 import shutil
@@ -42,6 +43,10 @@ def line(language, url=VIDEO):
     return json.dumps({"original_url": url, "language": language}) + "\n"
 
 
+def video_line(language, url=VIDEO):
+    return json.dumps({"original_url": url, "video_language": language}) + "\n"
+
+
 @pytest.mark.parametrize("text, language", [
     (line("fr-FR"), "fr-FR"),
     (line("en") + line("fr-FR"), "fr-FR"),  # the last download
@@ -57,11 +62,11 @@ def test_record_of_the_video_is_read(tmp_path, text, language):
         assert download.read_video_record(record_file, VIDEO).get("language") == language
 
 
-def options_from_lb_wrapper(tmp_path, **env):
-    """The options `lb-wrapper dl` gives lb for yt-dlp."""
-    scripts = tmp_path / "scripts"
+def options_from_lb_wrapper(tmp_path, monkeypatch, **env):
+    """The options `lb-wrapper dl` gives lb for yt-dlp, in a folder with a space in its path."""
+    scripts = tmp_path / "Calibre-Web scripts"
     scripts.mkdir()
-    lb = "#!/bin/bash\nprintf '%s\\0' \"$@\" > \"$GIVEN\"\n"
+    lb = "#!/bin/bash\nprintf '%s\\0' \"$VIDEO_RECORD_CONF\" \"$@\" > \"$GIVEN\"\n"
     for name, text in {"lb": lb, "yt-dlp": "#!/bin/bash\n", "yt-dlp-updater": "#!/bin/bash\n"}.items():
         (scripts / name).write_text(text)
         (scripts / name).chmod(0o755)
@@ -71,8 +76,13 @@ def options_from_lb_wrapper(tmp_path, **env):
            "XKLB_LOG_FILE": str(tmp_path / "xklb.log"), "TMP_DOWNLOADS_DIR": str(tmp_path / "downloads"), **env}
     subprocess.run([str(scripts / "lb-wrapper"), "dl", VIDEO], env=env, check=True, capture_output=True, timeout=60)
 
-    given = (tmp_path / "given").read_text().split("\0")
-    return [option for option in given if option.startswith(("-o", "--config-locations="))]
+    conf, *given = (tmp_path / "given").read_text().split("\0")
+    monkeypatch.setenv("VIDEO_RECORD_CONF", conf)
+    options = [option for option in given if option.startswith(("-o", "--config-locations="))]
+    # lb gives yt-dlp what argparse takes for an unknown option, and searches for the rest
+    parser = argparse.ArgumentParser()
+    parser.add_argument("search", nargs="*")
+    return parser.parse_known_intermixed_args(options)[1]
 
 
 @pytest.mark.parametrize("video, language", [
@@ -85,7 +95,7 @@ def test_yt_dlp_writes_the_record_in_the_file_the_download_task_names(tmp_path, 
     yt_dlp = pytest.importorskip("yt_dlp")
     file = tmp_path / "record.json"
     file.touch()
-    options = yt_dlp.parse_options(options_from_lb_wrapper(tmp_path, VIDEO_RECORD=str(file))).ydl_opts
+    options = yt_dlp.parse_options(options_from_lb_wrapper(tmp_path, monkeypatch, VIDEO_RECORD=str(file))).ydl_opts
     video = {"ext": "webm", "extractor_key": "Youtube", "uploader": "A channel", "view_count": 999999,
              "original_url": VIDEO, "url": VIDEO + "/film.webm", "http_headers": {"Cookie": "secret"}, **video}
     monkeypatch.setenv("VIDEO_RECORD", str(file))
@@ -99,8 +109,38 @@ def test_yt_dlp_writes_the_record_in_the_file_the_download_task_names(tmp_path, 
     assert os.listdir(tmp_path / "downloads") == []
 
 
-def test_lb_wrapper_asks_for_no_record_when_no_file_is_named(tmp_path):
-    assert [option[:2] for option in options_from_lb_wrapper(tmp_path)] == ["-o"]
+PICTURE = {"format_id": "picture", "url": VIDEO + "/picture.mp4", "ext": "mp4", "vcodec": "h264", "acodec": "none"}
+SOUND = {"format_id": "sound", "url": VIDEO + "/sound.m4a", "ext": "m4a", "vcodec": "none", "acodec": "aac"}
+FILM = {"format_id": "film", "url": VIDEO + "/film.mp4", "ext": "mp4", "vcodec": "h264", "acodec": "aac"}
+
+
+@pytest.mark.parametrize("formats, video_language, language", [
+    ([PICTURE, SOUND], "fr", None),  # the site gives the language of the video only
+    ([PICTURE, {**SOUND, "language": "ht"}], "fr", "ht"),  # dubbed
+    ([PICTURE, {**SOUND, "language": "ht"}], None, "ht"),
+    ([PICTURE, SOUND], None, None),
+    ([FILM], "fr", "fr"),  # yt-dlp leaves the video's
+    ([{**FILM, "language": None}], "fr", None),
+])
+def test_yt_dlp_records_the_language_of_the_video_and_its_files(tmp_path, monkeypatch, formats, video_language, language):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    file = tmp_path / "record.json"
+    file.touch()
+    options = yt_dlp.parse_options(options_from_lb_wrapper(tmp_path, monkeypatch, VIDEO_RECORD=str(file))).ydl_opts
+    monkeypatch.setenv("VIDEO_RECORD", str(file))
+    video = {"id": "abc", "title": "A lesson", "extractor": "generic", "extractor_key": "Generic",
+             "original_url": VIDEO, "language": video_language, "formats": formats}
+    with yt_dlp.YoutubeDL({**options, "format": "bv+ba/b", "quiet": True}) as ydl:
+        monkeypatch.setattr(ydl, "process_info", lambda chosen: ydl.run_all_pps("after_move", chosen))  # no download
+        ydl.process_ie_result(video)
+
+    with open(file) as record_file:
+        assert download.read_video_record(record_file, VIDEO) == {
+            "original_url": VIDEO, "video_language": video_language, "language": language}
+
+
+def test_lb_wrapper_asks_for_no_record_when_no_file_is_named(tmp_path, monkeypatch):
+    assert [option[:2] for option in options_from_lb_wrapper(tmp_path, monkeypatch)] == ["-o"]
 
 
 def xklb_database(tmp_path, monkeypatch, columns, *rows):
@@ -119,6 +159,14 @@ def xklb_database(tmp_path, monkeypatch, columns, *rows):
     (line(None), ""),  # the site reports none
     (json.dumps({"original_url": VIDEO}), ""),
     ("", ""),  # no record
+    (video_line("fr") + line(None), "fra"),  # the site gives the language of the video only
+    (video_line("fr") + line("und"), "fra"),
+    (video_line("fr") + line("ht"), "hat"),  # dubbed
+    (video_line("fr") + video_line("fr") + line(None), "fra"),  # the first try failed
+    (line("en") + video_line("fr") + line(None), "fra"),  # downloaded again
+    (video_line("fr") + line("ht") + video_line("fr"), "hat"),  # lb then fetches the subtitles
+    (video_line("fr") + line("en", VIDEO + "2") + line(None), "fra"),  # another video of the playlist
+    (video_line("fr") + '{"original_url": "https://exam', "fra"),  # the second line cut short
 ])
 def test_book_takes_the_language_in_the_record_of_the_video(tmp_path, monkeypatch, text, code):
     film = tmp_path / "downloads" / "A lesson_1.20k_[lesson].mp4"
