@@ -208,9 +208,11 @@ class TaskDownload(CalibreTask):
                                 "SELECT error, webpath FROM media WHERE webpath = ?",
                                 (self.media_url,),
                             ).fetchone()
-                            if error and error[0]:
-                                log.error("[xklb] An error occurred while trying to download %s: %s", error[1], error[0])
-                                self._set_failure(f"{error[1]} failed to download: {error[0]}")
+                            # lb may take what yt-dlp says about the record for a part of the error
+                            reason = re.sub(r"(?m)^\[info\] Writing .*\n?", "", error[0] or "").strip() if error else ""
+                            if reason:
+                                log.error("[xklb] An error occurred while trying to download %s: %s", error[1], reason)
+                                self._set_failure(f"{error[1]} failed to download: {reason}")
                             else:
                                 log.error("%s failed to download: No path or error found in the database (likely the video failed due to unavailable fragments?)", self.media_url)
                                 self._set_failure(Markup("{} failed to download: No downloaded file was recorded in the database.").format(self.media_url_link))

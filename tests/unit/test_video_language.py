@@ -221,6 +221,28 @@ def test_failed_download_leaves_no_file(tmp_path, monkeypatch):
     assert os.listdir(tmp_path / "temp") == []
 
 
+WRITING = """[info] Writing '{"original_url": %(original_url|null)j, "video_language": %(language|null)j}' to: /tmp/record.json"""
+
+
+@pytest.mark.parametrize("error, shown", [
+    ("Unable to download format 0. Skipping...\n" + WRITING, "Unable to download format 0. Skipping..."),
+    (WRITING + "\n" + WRITING, "No downloaded file was recorded in the database."),
+    (None, "No downloaded file was recorded in the database."),
+])
+def test_failed_download_shows_no_word_of_the_record(tmp_path, monkeypatch, error, shown):
+    db_file = xklb_database(tmp_path, monkeypatch, ["id", "path", "webpath", "error"], (1, VIDEO, VIDEO, error))
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE captions (media_id)")
+    conn.close()
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(download, "process_open", lambda *args, **kwargs: SimpleNamespace(poll=lambda: 0, wait=lambda: 0))
+    task = download.TaskDownload("Downloading", VIDEO, "lise", None, 8, "not_live")
+    task.run(None)
+
+    assert task.stat == STAT_FAIL
+    assert task.error.endswith("failed to download: " + shown)
+
+
 def test_download_task_adds_the_book_with_its_language(monkeypatch):
     seen = {}
 
