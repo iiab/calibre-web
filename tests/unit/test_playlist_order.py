@@ -27,6 +27,7 @@ class Site:
     def __init__(self, database):
         self.database = database
         self.playlists = {}     # address: names of its videos
+        self.pages = []         # addresses of `playlists` that lb lists without calling them a playlist
         self.videos = {}        # name: (views, days since upload), or None for a video the site refuses
         self.stored_as = {}     # address: the address its playlist is stored under, or None for one without an id
         self.refused = []       # addresses that cannot be listed
@@ -48,8 +49,9 @@ class Site:
                 for column in ("webpath TEXT", "extractor_id TEXT", "view_count INTEGER"):
                     conn.execute(f"ALTER TABLE media ADD COLUMN {column}")
             if address in self.playlists:
-                task.is_playlist = True
-                task.shelf_title = "Course"
+                if address not in self.pages:
+                    task.is_playlist = True
+                    task.shelf_title = "Course"
                 stored_as = self.stored_as.get(address, address)
                 for name in self.playlists[address]:
                     # the listing ends at a video the playlist holds already
@@ -132,6 +134,11 @@ def test_playlist_within_the_limit_keeps_its_order(site):
 def test_longer_playlist_keeps_the_most_watched_per_day(site):
     assert site.request(OTHER) == ["d", "b", "a"]
     assert site.looked_up == ["a", "b", "c", "d"]
+
+
+def test_page_with_many_videos_keeps_to_the_limit(site):
+    site.pages.append(OTHER)
+    assert site.request(OTHER) == ["d", "b", "a"]
 
 
 def test_refused_video_of_a_longer_playlist_comes_last(site):
@@ -278,12 +285,18 @@ def test_download_finds_its_video_after_a_listing_that_met_a_busy_database(site,
     assert site.pending() == ["lesson-1", "lesson-2", "lesson-3", "a"]
 
 
-def test_request_keeps_the_message_of_its_site_when_the_database_is_busy(site, busy, monkeypatch):
+@pytest.mark.parametrize("trouble", ["busy", "not readable"])
+def test_request_keeps_the_message_of_its_site_when_the_database_is_not_there_for_it(site, busy, monkeypatch, trouble):
     site.request(COURSE)
 
     def refuse(task, args):
         task._set_failure("The site refuses")
-        busy.take()
+        if trouble == "busy":
+            busy.take()
+        else:
+            os.rename(site.database, site.database + ".gone")
+            with open(site.database, "w") as f:
+                f.write("this is no database, and long enough for sqlite to look at its header " * 20)
 
     monkeypatch.setattr(site, "lb_wrapper", refuse)
     task = metadata_extract.TaskMetadataExtract("", OTHER, "Admin")

@@ -10,7 +10,7 @@ from cps.tasks.download import url_link, guest_user
 
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD, LB_WRAPPER
 from cps.services.worker import WorkerThread
-from cps.tasks.download import DB_TIMEOUT, TaskDownload, bring_waiting_back, has_videos, lb_wrapper_env
+from cps.tasks.download import DB_TIMEOUT, TaskDownload, bring_waiting_back, bring_waiting_back_or_log, has_videos, lb_wrapper_env
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.tasks.download import format_duration
 from cps.subproc_wrapper import process_open
@@ -96,8 +96,7 @@ class TaskMetadataExtract(CalibreTask):
                 conn.commit()
 
     def _bring_waiting_back(self, conn):
-        """Each download does this too when it starts, so a busy database or a full disk goes to the log, and the task
-        keeps its own message"""
+        """Each download does this too when it starts, so what goes wrong here goes to the log"""
         try:
             bring_waiting_back(conn)
         except sqlite3.Error as db_error:
@@ -229,9 +228,7 @@ class TaskMetadataExtract(CalibreTask):
 
         p = self._execute_subprocess(subprocess_args)
         if p is None:
-            if os.path.isfile(XKLB_DB_FILE):
-                with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
-                    self._bring_waiting_back(conn)
+            bring_waiting_back_or_log(self.media_url)
             self.stat = STAT_FAIL
             return
 
@@ -247,7 +244,7 @@ class TaskMetadataExtract(CalibreTask):
                 ).fetchone()
                 if error_row and error_row[1]:
                     error_message = error_row[1]
-                    self._set_failure(Markup("{} failed previously with this error: {}<br><br>To force a retry, submit the URL again.").format(self.media_url_link, error_message))
+                    self._set_failure(Markup("{} failed with this error: {}<br><br>To force a retry, submit the URL again.").format(self.media_url_link, error_message))
                     conn.execute("DELETE FROM media WHERE id = ?", (error_row[0],))
                 elif self.extractor_error:
                     self._set_failure(Markup("{} failed: {}").format(self.media_url_link, self.extractor_error))
@@ -258,19 +255,21 @@ class TaskMetadataExtract(CalibreTask):
                 self.stat = STAT_FAIL
                 return
 
-            elif self.is_playlist:
+            if self.is_playlist:
                 self._create_shelf()
-                # A playlist within the limit keeps its own order. A longer one keeps the videos with the most
-                # views per day, which takes a metadata lookup for every video it lists.
-                if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
-                    requested_urls = self._update_metadata(requested_urls)
-                    if not requested_urls:
-                        if not self.error:
-                            self._set_failure(Markup("{} failed: No requested URLs could be processed.").format(self.media_url_link))
-                        self.stat = STAT_FAIL
-                        return
-                    self._calculate_views_per_day(requested_urls, conn)
-                    requested_urls = self._sort_and_limit_requested_urls(requested_urls)
+            # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
+            # day, which takes a metadata lookup for every video it lists. So does a page that holds many videos
+            # without being a playlist.
+            if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
+                requested_urls = self._update_metadata(requested_urls)
+                if not requested_urls:
+                    if not self.error:
+                        self._set_failure(Markup("{} failed: No requested URLs could be processed.").format(self.media_url_link))
+                    self.stat = STAT_FAIL
+                    return
+                self._calculate_views_per_day(requested_urls, conn)
+                requested_urls = self._sort_and_limit_requested_urls(requested_urls)
+            if self.is_playlist:
                 conn.execute("UPDATE playlists SET path = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", self.media_url))
 
             self._add_download_tasks_to_worker(requested_urls)

@@ -57,6 +57,18 @@ def bring_waiting_back(conn):
     conn.commit()
 
 
+def bring_waiting_back_or_log(media_url):
+    """The same before a download, which lb finds by its address, or after a listing that failed. A busy database or a full
+    disk goes to the log, and the task keeps its own message"""
+    if not os.path.isfile(XKLB_DB_FILE):
+        return
+    try:
+        with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+            bring_waiting_back(conn)
+    except sqlite3.Error as db_error:
+        log.error("The videos set aside could not be brought back for %s: %s", media_url, db_error)
+
+
 def has_videos(conn):
     # xklb adds this column with the first video it lists
     return "webpath" in [column[1] for column in conn.execute("PRAGMA table_info(media)")]
@@ -88,7 +100,7 @@ class TaskDownload(CalibreTask):
         self.progress = 0
 
         if self.media_url:
-            self._take_address_back()
+            bring_waiting_back_or_log(self.media_url)
             subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
@@ -204,16 +216,6 @@ class TaskDownload(CalibreTask):
 
         else:
             log.info("No media URL provided - skipping download task")
-
-    def _take_address_back(self):
-        """lb finds a video by its address, which a listing may have had to leave changed (busy database, full disk)"""
-        if not os.path.isfile(XKLB_DB_FILE):
-            return
-        try:
-            with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
-                bring_waiting_back(conn)
-        except sqlite3.Error as db_error:
-            log.error("The videos set aside could not be brought back for %s: %s", self.media_url, db_error)
 
     def _add_to_library(self, requested_file):
         """Add the downloaded file to the library, and to the playlist's shelf, as the user who asked for it"""
