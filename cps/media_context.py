@@ -2,13 +2,9 @@
 
 from sqlalchemy.sql.expression import or_
 
-from . import constants
+from .media_kind import KINDS
 
-MEDIA_EXTENSIONS = {
-    "video": constants.EXTENSIONS_VIDEO,
-    "audio": constants.EXTENSIONS_AUDIO,
-    "image": constants.EXTENSIONS_IMAGE,
-}
+MEDIA_EXTENSIONS = dict(KINDS)
 
 
 def get_media_db_filter(db, media_type):
