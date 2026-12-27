@@ -647,10 +647,11 @@ def download(tmp_path, monkeypatch):
     from cps.tasks import download
 
     con = sqlite3.connect(tmp_path / "xklb.db")
-    con.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT)")
+    con.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT, size INT)")
     con.commit()
     con.close()
     monkeypatch.setattr(download, "LB_WRAPPER", str(tmp_path / "lb-wrapper"))
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(download, "XKLB_DB_FILE", str(tmp_path / "xklb.db"))
 
     def run(script, seconds):

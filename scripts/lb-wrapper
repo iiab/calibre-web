@@ -95,6 +95,12 @@ if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
     TUBEADD_OPTIONS=(--extractor-config "${XKLB_EXTRACTOR_CONFIG}")
 fi
 
+# cps/tasks/download.py names in VIDEO_RECORD the file where it reads what the site reports about the video
+if [[ -n "${VIDEO_RECORD:-}" ]]; then
+    # yt-dlp itself puts the path in, since lb takes an option with a space in it for a search term
+    export VIDEO_RECORD_CONF="${SCRIPT_DIR}/yt-dlp-record.conf"
+    YT_DLP_OPTIONS+=('--config-locations=${VIDEO_RECORD_CONF}')
+fi
 
 VERBOSITY=(-vv)
 
