@@ -210,7 +210,8 @@ def media():
 
 
 # Called by the download task, in a request context of its own, as the user who asked for the video.
-# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave.
+# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave, except an
+# author: where the site names nobody, the book is by Unknown.
 def move_mediafile(requested_file, **reported):
     log.info("Requested file: %s", requested_file)
     requested_file = open(requested_file, "rb")
@@ -228,7 +229,7 @@ def move_mediafile(requested_file, **reported):
         meta, error = file_handling_on_upload(requested_file)
         if error:
             raise ValueError(" ".join(get_flashed_messages()))
-        meta = meta._replace(**{field: value for field, value in reported.items() if value})
+        meta = meta._replace(**{field: value for field, value in reported.items() if value or field == "author"})
 
         (
             db_book,
@@ -992,7 +993,7 @@ def prepare_authors(authr, calibre_path, gdrive=False):
         input_authors = [_('Unknown')]  # prevent empty Author
 
     for in_aut in input_authors:
-        renamed_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name).ilike(in_aut)).first()
+        renamed_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name) == func.lower(in_aut)).first()
         # The custom lower() SQL function transliterates via unidecode (see cps.db.lcase), so the
         # case-insensitive lookup above also matches accent- or homophone-twins with a genuinely
         # different name (e.g. "José Luis Corral"/"Jose Luis Corral", "姚尧"/"妖妖"). Only treat the
@@ -1057,7 +1058,7 @@ def prepare_authors_on_upload(title, authr):
     db_author = None
     for inp in input_authors:
         # stored_author = calibre_db.session.query(db.Authors).filter(db.Authors.name == inp).first()
-        stored_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name).ilike(inp)).first()
+        stored_author = calibre_db.session.query(db.Authors).filter(func.lower(db.Authors.name) == func.lower(inp)).first()
         if not stored_author:
             if not db_author:
                 db_author = db.Authors(inp, helper.get_sorted_author(inp), "")
@@ -1860,7 +1861,7 @@ def add_objects(db_book_object, db_object, db_session, db_type, add_elements):
     for add_element in add_elements:
         # check if an element with that name exists
         changed = True
-        db_element = db_session.query(db_object).filter((func.lower(db_filter).ilike(add_element))).all()
+        db_element = db_session.query(db_object).filter(func.lower(db_filter) == func.lower(add_element)).all()
         # if no element is found add it
         if not db_element:
             if db_type == 'author':

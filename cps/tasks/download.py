@@ -20,6 +20,7 @@ from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STA
 from cps.subproc_wrapper import process_open
 from .. import logger
 from time import sleep
+from urllib.parse import urlsplit
 
 log = logger.create()
 
@@ -29,6 +30,8 @@ DB_TIMEOUT = 30  # seconds to wait while another program holds the download data
 REPLACED_LANGUAGE_CODES = {"iw": "he", "in": "id", "ji": "yi", "jw": "jv", "mo": "ro"}
 # ISO 639-2's codes for no language, several, one without a code, or one not known
 NO_LANGUAGE_CODES = ("zxx", "mul", "mis", "und")
+# Where lb finds a copy of a video YouTube refuses, as in scripts/lb-wrapper
+ARCHIVES = ("https://web.archive.org/", "https://ghostarchive.org/", "https://preservetube.com/")
 
 
 def lb_wrapper_env():
@@ -61,19 +64,23 @@ def format_duration(seconds):
 
 
 def read_video_record(record_file, media_url):
-    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file, one before and
-    one after each download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one
-    whose address holds this one. Empty when there is no line for the video."""
-    video_record = {}
+    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file before and after
+    each download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
+    holds this one. A copy from a web archive says what YouTube itself did not. Empty when there is no line for the video."""
+    video_record, copy_record = {}, {}
     for line in record_file:
         try:
             record = json.loads(line)
         except ValueError as error:
             log.warning("A line on a downloaded video can't be read: %s", error)
             continue
-        if record.get("original_url") == media_url:
+        address = record.get("original_url") or ""
+        if address == media_url:
             video_record.update(record)
-    return video_record
+        # An archive's address ends with the video's id on YouTube, 11 characters
+        elif address.startswith(ARCHIVES) and address[-11:] in media_url:
+            copy_record.update(record, extractor_key="Youtube")
+    return {**copy_record, **video_record}
 
 
 def book_language(language):
@@ -81,6 +88,31 @@ def book_language(language):
     tag = str(language or "").lower().replace("_", "-").split("-")[0]
     code = isoLanguages.get_lang3(REPLACED_LANGUAGE_CODES.get(tag, tag))
     return code if code not in NO_LANGUAGE_CODES and isoLanguages.get(part3=code) else ""
+
+
+def video_author(record):
+    """Who published the video on its site, spelled as there, or "" where the site names nobody"""
+    name = str(record.get("uploader") or record.get("channel") or record.get("uploader_id") or "")
+    # For a page it has no name for, yt-dlp may give the address as the uploader
+    if name.lower() == "unknown" or name.removeprefix("www.") == record.get("webpage_url_domain"):
+        return ""
+    # the full-width signs, since Calibre-Web shows a plain | as a comma and takes a plain & for the start of another author
+    return name.replace("|", "\uff5c").replace("&", "\uff06")
+
+
+def video_publisher(record):
+    """The site by yt-dlp's name for it, such as "Youtube", or by its address where yt-dlp has no name for it"""
+    site = record.get("extractor_key")
+    if site and site not in ("Generic", "HTML5MediaEmbed"):
+        return str(site)
+    address = urlsplit("//{}".format(record.get("webpage_url_domain") or ""))
+    return (address.hostname or "").removeprefix("www.")
+
+
+def video_date(record):
+    """The day the video came out, "20261201" in the record, as "2026-12-01", or "" """
+    day = str(record.get("release_date") or record.get("upload_date") or "")
+    return "{}-{}-{}".format(day[:4], day[4:6], day[6:]) if day else ""
 
 
 def bring_waiting_back(conn):
@@ -241,7 +273,9 @@ class TaskDownload(CalibreTask):
                     # The downloaded files can be in another language than the video: a dubbed one
                     language = (book_language(video_record.get("language"))
                                 or book_language(video_record.get("video_language")))
-                    book_id, book_title, new_video_path = self._add_to_library(requested_file, languages=language)
+                    reported = {"author": video_author(video_record), "publisher": video_publisher(video_record),
+                                "pubdate": video_date(video_record)} if video_record else {}
+                    book_id, book_title, new_video_path = self._add_to_library(requested_file, languages=language, **reported)
                     # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                     file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
                     self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
