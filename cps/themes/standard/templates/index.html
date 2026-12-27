@@ -78,8 +78,8 @@
           {{ url_for('web.books_list', data=page, book_id=id, sort_param=sort_param) }}
         {%- endif -%}
       {% endmacro %}
-      <a data-bs-toggle="tooltip" title="{{_('Sort according to date, newest first')}}" id="new" class="btn btn-primary btn-sm{% if order == "new" %} active{% endif%}" href="{{ sort_url('new') }}"><i class="bi bi-book"></i> <i class="bi bi-calendar3"></i> <i class="bi bi-sort-down"></i></a>
-      <a data-bs-toggle="tooltip" title="{{_('Sort according to date, oldest first')}}" id="old" class="btn btn-primary btn-sm{% if order == "old" %} active{% endif%}" href="{{ sort_url('old') }}"><i class="bi bi-book"></i> <i class="bi bi-calendar3"></i> <i class="bi bi-sort-down-alt"></i></a>
+      <a data-bs-toggle="tooltip" title="{{_('Sort according to book date, newest first')}}" id="new" class="btn btn-primary btn-sm{% if order == "new" %} active{% endif%}" href="{{ sort_url('new') }}"><i class="bi bi-book"></i> <i class="bi bi-calendar3"></i> <i class="bi bi-sort-down"></i></a>
+      <a data-bs-toggle="tooltip" title="{{_('Sort according to book date, oldest first')}}" id="old" class="btn btn-primary btn-sm{% if order == "old" %} active{% endif%}" href="{{ sort_url('old') }}"><i class="bi bi-book"></i> <i class="bi bi-calendar3"></i> <i class="bi bi-sort-down-alt"></i></a>
       <a data-bs-toggle="tooltip" title="{{_('Sort title in alphabetical order')}}" id="asc" class="btn btn-primary btn-sm{% if order == "abc" %} active{% endif%}" href="{{ sort_url('abc') }}"><i class="bi bi-fonts"></i> <i class="bi bi-sort-alpha-down"></i></a>
       <a data-bs-toggle="tooltip" title="{{_('Sort title in reverse alphabetical order')}}" id="desc" class="btn btn-primary btn-sm{% if order == "zyx" %} active{% endif%}" href="{{ sort_url('zyx') }}"><i class="bi bi-fonts"></i> <i class="bi bi-sort-alpha-down-alt"></i></a>
       <a data-bs-toggle="tooltip" title="{{_('Sort authors in alphabetical order')}}" id="auth_az" class="btn btn-primary btn-sm{% if order == "authaz" %} active{% endif%}" href="{{ sort_url('authaz') }}"><i class="bi bi-person"></i> <i class="bi bi-sort-alpha-down"></i></a>
