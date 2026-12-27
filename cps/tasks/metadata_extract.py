@@ -1,5 +1,7 @@
+import os
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from flask_babel import lazy_gettext as N_, gettext as _
 from markupsafe import Markup
@@ -8,7 +10,7 @@ from cps.tasks.download import url_link, guest_user
 
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD, LB_WRAPPER
 from cps.services.worker import WorkerThread
-from cps.tasks.download import TaskDownload, lb_wrapper_env
+from cps.tasks.download import DB_TIMEOUT, TaskDownload, bring_waiting_back, bring_waiting_back_or_log, has_videos, lb_wrapper_env
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.tasks.download import format_duration
 from cps.subproc_wrapper import process_open
@@ -72,8 +74,34 @@ class TaskMetadataExtract(CalibreTask):
             return None
 
     def _remove_shorts_from_db(self, conn):
-        conn.execute("DELETE FROM media WHERE path LIKE '%shorts%'")
+        conn.execute("DELETE FROM media WHERE path LIKE 'http%shorts%'")
         conn.commit()
+
+    def _set_waiting_aside(self):
+        """Leave no video still to download on the list, so that it holds this request's own videos after the listing,
+        in their order. Those that downloads of other requests wait for are renamed until _bring_waiting_back, and the
+        rest is forgotten: videos over the limit, live, failed, cancelled, or cut off by a restart"""
+        if not os.path.isfile(XKLB_DB_FILE):
+            return
+        waiting = [(item.task.media_url,) for item in self.worker_thread.tasks
+                   if isinstance(item.task, TaskDownload) and item.task.stat == STAT_WAITING]
+        with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+            bring_waiting_back(conn)  # if the last request could not
+            if has_videos(conn):
+                conn.executemany("UPDATE media SET path = 'waiting:' || path, webpath = 'waiting:' || webpath WHERE path = ?", waiting)
+                conn.execute("DELETE FROM media WHERE path LIKE 'http%'")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'captions'").fetchone():
+                    # Before the listing, which can give a new video the id of a forgotten one
+                    conn.execute("DELETE FROM captions WHERE media_id NOT IN (SELECT id FROM media)")
+                conn.commit()
+
+    def _bring_waiting_back(self, conn):
+        """Each download does this too when it starts, so what goes wrong here goes to the log"""
+        try:
+            bring_waiting_back(conn)
+        except sqlite3.Error as db_error:
+            conn.rollback()
+            log.error("The videos set aside for %s could not be brought back: %s", self.media_url, db_error)
 
     def _fetch_requested_urls(self, conn):
         try:
@@ -83,7 +111,7 @@ class TaskMetadataExtract(CalibreTask):
                 if column not in self.columns:
                     conn.execute(f"ALTER TABLE media ADD COLUMN {column} TEXT")
                     self.columns.append(column)
-            query = "SELECT path, duration, live_status FROM media WHERE path LIKE 'http%' AND (error IS NULL OR error = '')"
+            query = "SELECT path, duration, live_status FROM media WHERE path LIKE 'http%' AND (error IS NULL OR error = '') ORDER BY id"
             rows = conn.execute(query).fetchall()
             requested_urls = {}
             for path, duration, live_status in rows:
@@ -97,10 +125,19 @@ class TaskMetadataExtract(CalibreTask):
             self._set_failure(Markup("{} failed: An error occurred ({}) while trying to connect to the database.").format(self.media_url_link, db_error))
             return {}
 
-    def _create_shelf(self):
-        """Create the playlist's public shelf, owned by Guest, so it stays when the account that asked for it is deleted"""
+    def _create_shelf(self, conn):
+        """Take the shelf an earlier request made for this playlist, or create a public one, owned by Guest, so it
+        stays when the account that asked for it is deleted"""
         ub_session = ub.init_db_thread()
         try:
+            known = None
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'playlist_shelves'").fetchone():
+                known = conn.execute("SELECT shelf_uuid FROM playlist_shelves WHERE url = ?", (self.media_url,)).fetchone()
+            shelf_object = ub_session.query(ub.Shelf).filter(ub.Shelf.uuid == known[0], ub.Shelf.is_public == 1).first() if known else None
+            if shelf_object:
+                self.shelf_id = shelf_object.id
+                self.shelf_title = shelf_object.name
+                return
             guest = guest_user(ub_session)
             shelf_title = self.shelf_title
             suffix = 1
@@ -116,8 +153,14 @@ class TaskMetadataExtract(CalibreTask):
             self.shelf_id = shelf_object.id
             self.shelf_title = shelf_title
             log.info("Shelf %s created", shelf_title)
+            # Last, so that the videos go on the shelf even when the download database is busy or the disk is full.
+            # By uuid, since the id of a deleted shelf is given to the next new one.
+            conn.execute("CREATE TABLE IF NOT EXISTS playlist_shelves (url TEXT PRIMARY KEY, shelf_uuid TEXT)")
+            conn.execute("INSERT OR REPLACE INTO playlist_shelves VALUES (?, ?)", (self.media_url, shelf_object.uuid))
+            conn.commit()  # lb-wrapper writes to this database next
         except Exception as e:
             ub_session.rollback()
+            conn.rollback()
             log.error("An error occurred while creating the shelf %s: %s", self.shelf_title, e)
         finally:
             ub_session.close()
@@ -147,20 +190,23 @@ class TaskMetadataExtract(CalibreTask):
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
                 time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
-                days_since_publish = (now - time_uploaded).days or 1
+                days_since_publish = max((now - time_uploaded).days, 1)
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
-            except Exception as e:
-                log.error("An error occurred during the calculation of views per day for %s: %s", requested_url, e)
-                self._set_failure(f"{requested_url} failed: {e}")
+            except (TypeError, ValueError, sqlite3.Error) as e:
+                # A video its site refuses, or a site without view counts: it comes after the others
+                log.warning("No views per day for %s: %s", requested_url, e)
+                requested_urls[requested_url]["views_per_day"] = 0
 
     def _sort_and_limit_requested_urls(self, requested_urls):
         return dict(sorted(requested_urls.items(), key=lambda item: item[1]["views_per_day"], reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
 
     def _add_download_tasks_to_worker(self, requested_urls):
+        playlist = list(requested_urls)
         for index, (requested_url, url_data) in enumerate(requested_urls.items()):
             task_download = TaskDownload(_("Downloading %(url)s...", url=requested_url),
                                          requested_url,
-                                         self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"])
+                                         self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"],
+                                         playlist=playlist)
             WorkerThread.add(self.current_user_name, task_download)
             num_requested_urls = len(requested_urls)
             total_duration = sum(url_data["duration"] for url_data in requested_urls.values())
@@ -189,23 +235,34 @@ class TaskMetadataExtract(CalibreTask):
 
         subprocess_args = [LB_WRAPPER, "tubeadd", self.media_url]
 
-        p = self._execute_subprocess(subprocess_args)
-        if p is None:
+        try:
+            self._set_waiting_aside()
+        except sqlite3.Error as db_error:
+            log.error("The download database could not be prepared for %s: %s", self.media_url, db_error)
+            self._set_failure(Markup("{} failed: An error occurred ({}) while trying to connect to the database.").format(self.media_url_link, db_error))
             self.stat = STAT_FAIL
             return
 
-        with sqlite3.connect(XKLB_DB_FILE) as conn:
-            self._remove_shorts_from_db(conn)
-            requested_urls = self._fetch_requested_urls(conn)
+        p = self._execute_subprocess(subprocess_args)
+        if p is None:
+            bring_waiting_back_or_log(self.media_url)
+            self.stat = STAT_FAIL
+            return
+
+        with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
+            try:
+                self._remove_shorts_from_db(conn)
+                requested_urls = self._fetch_requested_urls(conn)
+            finally:
+                self._bring_waiting_back(conn)
             if not requested_urls:
                 error_row = conn.execute(
                     "SELECT id, error FROM media WHERE ? LIKE '%' || extractor_id || '%'", (self.media_url,)
                 ).fetchone()
                 if error_row and error_row[1]:
                     error_message = error_row[1]
-                    self._set_failure(Markup("{} failed previously with this error: {}<br><br>To force a retry, submit the URL again.").format(self.media_url_link, error_message))
+                    self._set_failure(Markup("{} failed with this error: {}<br><br>To force a retry, submit the URL again.").format(self.media_url_link, error_message))
                     conn.execute("DELETE FROM media WHERE id = ?", (error_row[0],))
-                    conn.execute("DELETE FROM captions WHERE media_id = ?", (error_row[0],))
                 elif self.extractor_error:
                     self._set_failure(Markup("{} failed: {}").format(self.media_url_link, self.extractor_error))
                 elif self.unavailable:
@@ -215,8 +272,12 @@ class TaskMetadataExtract(CalibreTask):
                 self.stat = STAT_FAIL
                 return
 
-            elif self.is_playlist:
-                self._create_shelf()
+            if self.is_playlist:
+                self._create_shelf(conn)
+            # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
+            # day, which takes a metadata lookup for every video it lists. So does a page that holds many videos
+            # without being a playlist.
+            if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
                 requested_urls = self._update_metadata(requested_urls)
                 if not requested_urls:
                     if not self.error:
@@ -225,21 +286,8 @@ class TaskMetadataExtract(CalibreTask):
                     return
                 self._calculate_views_per_day(requested_urls, conn)
                 requested_urls = self._sort_and_limit_requested_urls(requested_urls)
+            if self.is_playlist:
                 conn.execute("UPDATE playlists SET path = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", self.media_url))
-            else:
-                try:
-                    extractor_row = conn.execute(
-                        "SELECT extractor_id FROM media WHERE ? LIKE '%' || extractor_id || '%'", (self.media_url,)
-                    ).fetchone()
-                    if not extractor_row or not extractor_row[0]:
-                        raise ValueError("No extractor ID found for the fetched media")
-                    extractor_id = extractor_row[0]
-                    requested_urls = {url: requested_urls[url] for url in requested_urls.keys() if extractor_id in url}
-                except Exception as e:
-                    log.error("An error occurred during the selection of the extractor ID: %s", e)
-                    self._set_failure(Markup("{} failed: {}").format(self.media_url_link, e))
-                    self.stat = STAT_FAIL
-                    return
 
             self._add_download_tasks_to_worker(requested_urls)
         conn.close()
