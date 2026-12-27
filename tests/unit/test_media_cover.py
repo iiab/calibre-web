@@ -608,9 +608,9 @@ def test_what_a_wrapper_started_is_ended_with_it(tmp_path, monkeypatch):
 
     media_cover.for_video(str(film))
 
-    # one for each of the three tries
+    # one for each of the four tries
     waits = [int(pid) for pid in started.read_text().split()]
-    assert len(waits) == 3
+    assert len(waits) == 4
     for pid in waits:
         for _ in range(30):
             if ended(pid):
@@ -741,6 +741,16 @@ def test_a_first_frame_unlike_the_rest_does_not_become_the_cover(tmp_path):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("key_frame_every", [600, 150], ids=["one key frame", "two key frames"])
+def test_the_opening_card_of_a_short_clip_does_not_become_its_cover(tmp_path, key_frame_every):
+    # a white card for a second, then eight seconds of the test picture
+    film = video(tmp_path / "film", "640x360", 9, key_frame_every=key_frame_every,
+                 filters=",drawbox=c=white:t=fill:enable='lt(t,1)'")
+
+    assert brightness(media_cover.for_video(film)) < 200
+
+
+@needs_ffmpeg
 def test_only_the_first_thirty_seconds_of_a_video_are_looked_at(tmp_path):
     film = video(tmp_path / "film", "320x180", 36, filters=",drawbox=c=black:t=fill:enable='lt(t,31)'")
 
@@ -781,6 +791,30 @@ def test_a_video_that_stays_dark_still_gets_a_frame(tmp_path):
 
     assert shape(cover) == ("mjpeg", 640, 360)
     assert brightness(cover) < 40
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("key_frame_every", [600, 25], ids=["one key frame", "one a second"])
+def test_a_dark_video_that_opens_on_black_gets_a_frame_from_further_in(tmp_path, key_frame_every):
+    # two seconds of black, then dark grey, as a screen recording in a dark theme may be
+    film = video(tmp_path / "night", "640x360", 12, key_frame_every=key_frame_every,
+                 filters=",drawbox=c=0x202020:t=fill,drawbox=c=black:t=fill:enable='lt(t,2)'")
+
+    # the opening measures 0, and the grey after it 17
+    assert 10 < brightness(media_cover.for_video(film)) < 40
+
+
+@needs_vp9
+def test_only_the_key_frames_of_a_vp9_video_are_decoded(tmp_path):
+    # thirty seconds with a key frame every five
+    film = video(tmp_path / "film", "640x360", 30, key_frame_every=125,
+                 written_as=("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-f", "webm"))
+    before_the_input = media_cover.VIDEO_TRIES[0][0]
+
+    decoded = subprocess.run(["ffmpeg", "-nostdin"] + before_the_input + ["-i", film, "-vf", "showinfo", "-f", "null", "-"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stderr
+
+    assert decoded.count(" pts_time:") == 6
 
 
 @needs_ffmpeg
@@ -862,7 +896,7 @@ def test_without_ffmpeg_a_picture_is_kept_and_a_video_has_no_cover(tmp_path, mon
     assert media_cover.for_video(film) is None
 
 
-def test_a_video_is_tried_three_ways_before_it_goes_without_cover(tmp_path, monkeypatch):
+def test_a_video_is_tried_four_ways_before_it_goes_without_cover(tmp_path, monkeypatch):
     calls = stand_in(tmp_path, monkeypatch, "exit 1")
     film = tmp_path / "clip"
     film.write_bytes(b"")
@@ -870,24 +904,27 @@ def test_a_video_is_tried_three_ways_before_it_goes_without_cover(tmp_path, monk
     assert media_cover.for_video(str(film)) is None
 
     lines = calls.read_text().splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 4
     # as a player shows it, 480 pixels high at most
     size = "scale='round(iw*clip(sar,0.4,2.5)*min(480,ih)/ih)':'min(480,ih)',setsar=1"
     # a frame is passed over when its mean brightness is 48 or less, where black is 16 and white 235
     not_dark = ",format=yuv420p,signalstats,metadata=mode=select:key=lavfi.signalstats.YAVG:value=48:function=greater"
-    # the most typical of the key frames of the first thirty seconds, a second apart at least. The file
-    # gives its key frames alone or the decoder skips the others, where either can
+    # the most typical of the key frames of the first thirty seconds, a second apart at least, where there
+    # are three of them. Only those reach the decoder
     spread = "select='key*(isnan(prev_selected_t)+gte(t-prev_selected_t,1))',"
     # read as MP4 or Matroska, and as nothing else
     limits = "-threads 1 -max_pixels 120000000 -format_whitelist mov,matroska "
-    assert limits + "-discard nokey -skip_frame nokey -t 30 -i {} ".format(film) in lines[0]
-    assert " -vf {}{}{},thumbnail=n=30 ".format(spread, size, not_dark) in lines[0]
+    assert limits + "-discard nokey -bsf:v noise=drop=not(key) -t 30 -i {} ".format(film) in lines[0]
+    assert " -vf {}{}{},shuffleframes=0 1 2,thumbnail=n=30 ".format(spread, size, not_dark) in lines[0]
     # then the most typical frame of the first twenty seconds, one a second
     assert limits + "-t 20 -i {} ".format(film) in lines[1]
     assert " -vf fps=1,{}{},thumbnail=n=20 ".format(size, not_dark) in lines[1]
-    # then the first picture, dark or not
-    assert limits + "-i {} ".format(film) in lines[2]
-    assert " -vf {} ".format(size) in lines[2]
+    # then the same, dark or not
+    assert limits + "-t 20 -i {} ".format(film) in lines[2]
+    assert " -vf fps=1,{},thumbnail=n=20 ".format(size) in lines[2]
+    # then the first picture
+    assert limits + "-i {} ".format(film) in lines[3]
+    assert " -vf {} ".format(size) in lines[3]
     for line in lines:
         assert " -filter_threads 1 -threads 1 -q:v 4 -f image2 -update 1 -y " in line
 
@@ -904,7 +941,7 @@ def test_the_tries_of_one_cover_share_one_time_limit(tmp_path, monkeypatch):
     assert cover is None
     assert time.monotonic() - start < 9
     # a try that is stopped does not take the later, cheaper ones with it
-    assert len(calls.read_text().splitlines()) == 3
+    assert len(calls.read_text().splitlines()) == 4
 
 
 def test_a_slow_first_try_leaves_time_for_the_later_ones(tmp_path, monkeypatch):
@@ -918,9 +955,9 @@ def test_a_slow_first_try_leaves_time_for_the_later_ones(tmp_path, monkeypatch):
 
     assert media_cover.for_video(str(film)) is None
 
-    first, second, third = [float(start) for start in starts.read_text().split()]
-    # of the 6 seconds each later try keeps one, so the first is stopped after 4
-    assert 3.5 < second - first < 5
+    first, second, _, _ = [float(start) for start in starts.read_text().split()]
+    # of the 6 seconds each later try keeps one, so the first is stopped after 3
+    assert 2.5 < second - first < 4
 
 
 @pytest.mark.parametrize("script", [
