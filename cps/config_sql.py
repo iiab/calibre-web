@@ -34,6 +34,7 @@ except ImportError:
     from sqlalchemy.ext.declarative import declarative_base
 
 from . import constants, logger
+from .binary_helper import resolve_binary_path, SUPPORTED_KEPUBIFY_BINARIES, SUPPORTED_UNRAR_BINARIES
 from .subproc_wrapper import process_wait
 from .string_helper import strip_whitespaces
 
@@ -75,6 +76,7 @@ class _Settings(_Base):
     config_calibre_split_dir = Column(String)
     config_port = Column(Integer, default=constants.DEFAULT_PORT)
     config_external_port = Column(Integer, default=constants.DEFAULT_PORT)
+    config_kobo_sync_limit = Column(Integer, default=constants.DEFAULT_KOBO_SYNC_LIMIT)
     config_certfile = Column(String)
     config_keyfile = Column(String)
     config_trustedhosts = Column(String, default='')
@@ -85,7 +87,7 @@ class _Settings(_Base):
     config_read_column = Column(Integer, default=0)
     config_title_regex = Column(String,
                                 default=r"^(A|The|An|Der|Die|Das|Den|Ein|Eine"
-                                        r"|Einen|Dem|Des|Einem|Eines|Le|La|Les|L'|Un|Une)(\s+|(?<='))")
+                                        r"|Einen|Dem|Des|Einem|Eines|Le|La|Les|L'|Un|Une|Du|Au|Aux)(\s+|(?<='))")
     config_theme = Column(Integer, default=0)
 
     config_log_level = Column(SmallInteger, default=logger.DEFAULT_LOG_LEVEL)
@@ -104,6 +106,7 @@ class _Settings(_Base):
     config_default_language = Column(String(3), default="all")
     config_default_locale = Column(String(2), default="en")
     config_columns_to_ignore = Column(String)
+    config_custom_sidebar_columns = Column(JSON, default={})
 
     config_denied_tags = Column(String, default="")
     config_allowed_tags = Column(String, default="")
@@ -153,6 +156,10 @@ class _Settings(_Base):
     config_updatechannel = Column(Integer, default=constants.UPDATE_STABLE)
 
     config_reverse_proxy_login_header_name = Column(String)
+    config_reverse_proxy_use_shared_secret = Column(Boolean, default=False)
+    config_reverse_proxy_login_secret_header_name = Column(String, default="")
+    config_reverse_proxy_login_header_secret_e = Column(String, default="")
+    config_reverse_proxy_trusted_ips = Column(String, default='127.0.0.1,::1')
     config_allow_reverse_proxy_header_login = Column(Boolean, default=False)
 
     schedule_start_time = Column(Integer, default=4)
@@ -187,7 +194,6 @@ class ConfigSQL(object):
 
     def init_config(self, session, secret_key, cli):
         self._session = session
-        self._settings = None
         self.db_configured = None
         self.config_calibre_dir = None
         self._fernet = Fernet(secret_key)
@@ -204,18 +210,24 @@ class ConfigSQL(object):
         if self.config_kepubifypath is None:
             change = True
             self.config_kepubifypath = autodetect_kepubify_binary()
+        elif self.config_kepubifypath and os.path.isfile(self.config_kepubifypath):
+            if resolve_binary_path(self.config_kepubifypath, SUPPORTED_KEPUBIFY_BINARIES):
+                change = True
+                self.config_kepubifypath = os.path.dirname(self.config_kepubifypath)
 
         if self.config_rarfile_location is None:
             change = True
             self.config_rarfile_location = autodetect_unrar_binary()
+        elif self.config_rarfile_location and os.path.isfile(self.config_rarfile_location):
+            if resolve_binary_path(self.config_rarfile_location, SUPPORTED_UNRAR_BINARIES):
+                change = True
+                self.config_rarfile_location = os.path.dirname(self.config_rarfile_location)
         if change:
             self.save()
 
     def _read_from_storage(self):
-        if self._settings is None:
-            log.debug("_ConfigSQL._read_from_storage")
-            self._settings = self._session.query(_Settings).first()
-        return self._settings
+        # Query each time: the row must belong to the current thread's session
+        return self._session.query(_Settings).first()
 
     def get_config_certfile(self):
         if self.cli.certfilepath:
@@ -326,13 +338,18 @@ class ConfigSQL(object):
     def to_dict(self):
         storage = {}
         for k, v in self.__dict__.items():
-            if k[0] != '_' and not k.endswith("_e") and not k == "cli" and 'api' not in k.lower():
+            if k[0] != '_' and not k.endswith("_e") and not k == "cli" \
+                    and 'api' not in k.lower() and 'token' not in k.lower() \
+                    and 'secret' not in k.lower():
                 storage[k] = v
         return storage
 
     def load(self):
         """Load all configuration values from the underlying storage."""
         s = self._read_from_storage()  # type: _Settings
+        # A committed settings row may be expired; do not flush unrelated pending changes.
+        with self._session.no_autoflush:
+            self._session.refresh(s)
         for k, v in s.__dict__.items():
             if k[0] != '_':
                 if v is None:
@@ -406,13 +423,21 @@ class ConfigSQL(object):
         return self.config_calibre_split_dir if self.config_calibre_split else self.config_calibre_dir
 
     def store_calibre_uuid(self, calibre_db, Library_table):
+        from flask import has_app_context
         from . import app
+
+        def store_uuid():
+            calibre_uuid = calibre_db.session.query(Library_table).one_or_none()
+            if self.config_calibre_uuid != calibre_uuid.uuid:
+                self.config_calibre_uuid = calibre_uuid.uuid
+                self.save()
+
         try:
-            with app.app_context():
-                calibre_uuid = calibre_db.session.query(Library_table).one_or_none()
-                if self.config_calibre_uuid != calibre_uuid.uuid:
-                    self.config_calibre_uuid = calibre_uuid.uuid
-                    self.save()
+            if has_app_context():
+                store_uuid()
+            else:
+                with app.app_context():
+                    store_uuid()
         except AttributeError:
             pass
 
@@ -524,7 +549,7 @@ def autodetect_unrar_binary():
         calibre_path = ["/usr/bin/unrar"]
     for element in calibre_path:
         if os.path.isfile(element) and os.access(element, os.X_OK):
-            return element
+            return os.path.dirname(element)
     return ""
 
 
@@ -538,7 +563,7 @@ def autodetect_kepubify_binary():
         calibre_path = ["/opt/kepubify/kepubify-linux-64bit", "/opt/kepubify/kepubify-linux-32bit"]
     for element in calibre_path:
         if os.path.isfile(element) and os.access(element, os.X_OK):
-            return element
+            return os.path.dirname(element)
     return ""
 
 
@@ -583,6 +608,7 @@ def get_encryption_key(key_path):
         try:
             with open(key_file, "wb") as f:
                 f.write(key)
+            os.chmod(key_file, 0o600)
         except PermissionError as e:
             error = e
     return key, error

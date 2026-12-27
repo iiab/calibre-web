@@ -16,7 +16,7 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask_babel import lazy_gettext as N_
 
@@ -26,7 +26,7 @@ from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS
 class TaskUpload(CalibreTask):
     def __init__(self, task_message, book_title):
         super(TaskUpload, self).__init__(task_message)
-        self.start_time = self.end_time = datetime.now()
+        self.start_time = self.end_time = datetime.now(timezone.utc)
         self.stat = STAT_FINISH_SUCCESS
         self.progress = 1
         self.book_title = book_title

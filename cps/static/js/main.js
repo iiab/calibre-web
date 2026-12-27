@@ -20,6 +20,54 @@ function getPath() {
     return jsFileLocation.substr(0, jsFileLocation.search("/static/js/libs/jquery.min.js"));  // the js folder path
 }
 
+function setVisibilityState($elements, hidden) {
+    return $elements.toggleClass("hidden", hidden).toggleClass("d-none", hidden);
+}
+
+function hideElements($elements) {
+    return setVisibilityState($elements, true);
+}
+
+function showElements($elements) {
+    return setVisibilityState($elements, false);
+}
+
+function updateAlertText($alert, content) {
+    var text = (content || "").toString().trim();
+    $alert.text(text);
+    if (text) {
+        showElements($alert);
+    } else {
+        hideElements($alert);
+    }
+    return $alert;
+}
+
+if (typeof $.fn.modal !== "function" && window.bootstrap && window.bootstrap.Modal) {
+    $.fn.modal = function modal(actionOrOptions) {
+        return this.each(function() {
+            var options = typeof actionOrOptions === "object" ? actionOrOptions : {};
+            var instance = window.bootstrap.Modal.getOrCreateInstance(this, options);
+            if (typeof actionOrOptions === "string") {
+                instance[actionOrOptions]();
+            } else if (!actionOrOptions || actionOrOptions.show !== false) {
+                instance.show();
+            }
+        });
+    };
+}
+
+if (typeof $.fn.alert !== "function" && window.bootstrap && window.bootstrap.Alert) {
+    $.fn.alert = function alert(action) {
+        return this.each(function() {
+            var instance = window.bootstrap.Alert.getOrCreateInstance(this);
+            if (action === "close") {
+                instance.close();
+            }
+        });
+    };
+}
+
 function postButton(event, action, location=""){
     event.preventDefault();
     var newForm = jQuery('<form>', {
@@ -166,6 +214,34 @@ $("#form-upload-format").uploadprogress({
     modalTitleFailed: $("#form-upload-format").data("failed")
 });
 
+$(document).on('click', '.toggle-password', function (event) {
+    event.preventDefault();
+    var button = $(this);
+    var selector = button.data('target');
+    var passwordInput = $(selector);
+    if (!passwordInput.length) {
+        return;
+    }
+    var isPasswordHidden = passwordInput.attr('type') === 'password';
+    passwordInput.attr('type', isPasswordHidden ? 'text' : 'password');
+    var icon = button.find('.glyphicon');
+    if (icon.length) {
+        icon.toggleClass('glyphicon-eye-open', isPasswordHidden);
+        icon.toggleClass('glyphicon-eye-close', !isPasswordHidden);
+    }
+    var showLabel = button.attr('data-password-show') || button.attr('aria-label') || button.attr('title');
+    var hideLabel = button.attr('data-password-hide') || showLabel;
+    var passwordVisible = passwordInput.attr('type') === 'text';
+    button.find('.password-icon-hidden').toggleClass('d-none', passwordVisible);
+    button.find('.password-icon-visible').toggleClass('d-none', !passwordVisible);
+    button.find('.password-label').text(passwordVisible ? hideLabel : showLabel);
+    var label = passwordVisible ? hideLabel : showLabel;
+    button.attr({
+        'aria-label': label,
+        'title': label
+    });
+});
+
 $(document).ready(function() {
     var inp = $('#query').first()
     if (inp.length) {
@@ -202,8 +278,7 @@ $(document).ready(function() {
             method: "POST",
             data: {
                 csrf_token: $("#mediaDownloadForm input[name=csrf_token]").val(),
-                mediaURL: url,
-                serverURL: currentURL.href
+                mediaURL: url
             },
             success: function(response) {
                 // Handle success response here
@@ -412,16 +487,31 @@ $(function() {
     });
 
     function restartTimer() {
-        $("#spinner").addClass("hidden");
+        hideElements($("#spinner"));
         $("#RestartDialog").modal("hide");
     }
 
+    function waitForAdminAlive(onAvailable) {
+        var aliveInterval = setInterval(function () {
+            $.get({
+                url: getPath() + "/admin/alive",
+                success: function (d, statusText, xhr) {
+                    if (xhr.status < 400) {
+                        clearInterval(aliveInterval);
+                        onAvailable();
+                    }
+                },
+            });
+        }, 1000);
+    }    
+
     function cleanUp() {
         clearInterval(updateTimerID);
-        $("#spinner2").hide();
-        $("#DialogFinished").removeClass("hidden");
-        $("#check_for_update").removeClass("hidden");
-        $("#perform_update").addClass("hidden");
+        hideElements($("#spinner2"));
+        showElements($("#DialogFinished"));
+        showElements($("#check_for_update"));
+        hideElements($("#perform_update"));
+        hideElements($("#update_info"));
         $("#message").alert("close");
         $("#update_table > tbody > tr").each(function () {
             if ($(this).attr("id") !== "current_version") {
@@ -486,27 +576,32 @@ $(function() {
                 // console.log(data);
                 data.files.forEach(function(entry) {
                     if(entry.type === "dir") {
-                        var type = "<span class=\"glyphicon glyphicon-folder-close\"></span>";
+                        var type = "<span class=\"bi bi-folder\"></span>";
                 } else {
                     var type = "";
                 }
-                    $("<tr class=\"tr-clickable\" data-type=\"" + entry.type + "\" data-path=\"" +
+                    var row = $("<tr class=\"tr-clickable\" data-type=\"" + entry.type + "\" data-path=\"" +
                         entry.fullpath + "\"><td>" + type + "</td><td>" + entry.name + "</td><td>" +
-                        entry.size + "</td></tr>").appendTo($("#file_table"));
+                        entry.size + "</td></tr>");
+                    if (entry.name.charAt(0) === ".") {
+                        row.addClass("file-hidden").toggleClass("hidden",
+                            $("#file_show_hidden").attr("aria-pressed") !== "true");
+                    }
+                    row.appendTo($("#file_table"));
                 });
             },
             timeout: 2000
         });
     }
 
-    $(".discover .row").isotope({
+    $(".discover .row.display-flex").isotope({
         // options
         itemSelector : ".book",
         layoutMode : "fitRows"
     });
 
     if ($(".load-more").length && $(".next").length) {
-        var $loadMore = $(".load-more .row").infiniteScroll({
+        var $loadMore = $(".load-more .row.display-flex").infiniteScroll({
             debug: false,
             // selector for the paged navigation (it will be hidden)
             path : ".next",
@@ -516,20 +611,20 @@ $(function() {
             //extraScrollPx: 300
         });
         $loadMore.on( "append.infiniteScroll", function( event, response, path, data ) {
-            $(".pagination").addClass("hidden").html(() => $(response).find(".pagination").html());
+            hideElements($(".pagination")).html(() => $(response).find(".pagination").html());
             if ($("body").hasClass("blur")) {
                 $(" a:not(.dropdown-toggle) ")
                   .removeAttr("data-toggle");
             }
-            $(".load-more .row").isotope( "appended", $(data), null );
+            $(".load-more .row.display-flex").isotope( "appended", $(data), null );
         });
 
         // fix for infinite scroll on CaliBlur Theme (#981)
 
-        $(".col-sm-10").bind("scroll", function () {
+        $(".page-content, .col-sm-10").bind("scroll", function () {
             if (
                 $(this).scrollTop() + $(this).innerHeight() >=
-                $(this)[0].scrollHeight
+                $(this)[0].scrollHeight - 5
             ) {
                 $loadMore.infiniteScroll("loadNextPage");
                 window.history.replaceState({}, null, $loadMore.infiniteScroll("getAbsolutePath"));
@@ -546,8 +641,8 @@ $(function() {
             url: getPath() + "/shutdown",
             data: JSON.stringify({"parameter":0}),
             success: function success() {
-                $("#spinner").show();
-                setTimeout(restartTimer, 3000);
+                showElements($("#spinner"));
+                waitForAdminAlive(restartTimer);
             }
         });
     });
@@ -563,13 +658,15 @@ $(function() {
             }
         });
     });
+
     $("#check_for_update").click(function() {
         var $this = $(this);
         var buttonText = $this.html();
         $this.html("...");
         $("#DialogContent").html("");
-        $("#DialogFinished").addClass("hidden");
-        $("#update_error").addClass("hidden");
+        hideElements($("#DialogFinished"));
+        hideElements($("#update_error"));
+        hideElements($("#update_info"));
         if ($("#message").length) {
             $("#message").alert("close");
         }
@@ -584,11 +681,9 @@ $(function() {
 
                 if (data.success === true) {
                     if (data.update === true) {
-                        $("#check_for_update").addClass("hidden");
-                        $("#perform_update").removeClass("hidden");
-                        $("#update_info")
-                            .removeClass("hidden")
-                            .find("span").html(data.commit);
+                        hideElements($("#check_for_update"));
+                        showElements($("#perform_update"));
+                        updateAlertText($("#update_info"), data.commit);
 
                         data.history.forEach(function(entry) {
                             $("<tr><td>" + entry[0] + "</td><td>" + entry[1] + "</td></tr>").appendTo($("#update_table"));
@@ -602,8 +697,9 @@ $(function() {
                 }
 
                 message = "<div id=\"message\" class=\"alert " + cssClass
-                    + " fade in\"><a href=\"#\" class=\"close\" data-dismiss=\"alert\">&times;</a>"
-                    + data.message + "</div>";
+                    + " alert-dismissible fade show\" role=\"alert\">"
+                    + data.message
+                    + "<button type=\"button\" class=\"btn-close\" data-bs-dismiss=\"alert\" data-dismiss=\"alert\" aria-label=\"Close\"></button></div>";
 
                 $(message).insertAfter($("#update_table"));
             }
@@ -621,10 +717,10 @@ $(function() {
     });
 
     $("#restart_database").click(function() {
-        $("#DialogHeader").addClass("hidden");
-        $("#DialogFinished").addClass("hidden");
+        hideElements($("#DialogHeader"));
+        hideElements($("#DialogFinished"));
         $("#DialogContent").html("");
-        $("#spinner2").show();
+        showElements($("#spinner2"));
         $.ajax({
             method:"post",
             contentType: "application/json; charset=utf-8",
@@ -632,32 +728,32 @@ $(function() {
             url: getPath() + "/shutdown",
             data: JSON.stringify({"parameter":2}),
             success: function success(data) {
-                $("#spinner2").hide();
+                hideElements($("#spinner2"));
                 $("#DialogContent").html(data.text);
-                $("#DialogFinished").removeClass("hidden");
+                showElements($("#DialogFinished"));
             }
         });
     });
     $("#metadata_backup").click(function() {
-        $("#DialogHeader").addClass("hidden");
-        $("#DialogFinished").addClass("hidden");
+        hideElements($("#DialogHeader"));
+        hideElements($("#DialogFinished"));
         $("#DialogContent").html("");
-        $("#spinner2").show();
+        showElements($("#spinner2"));
         $.ajax({
             method: "post",
             contentType: "application/json; charset=utf-8",
             dataType: "json",
             url: getPath() + "/metadata_backup",
             success: function success(data) {
-                $("#spinner2").hide();
+                hideElements($("#spinner2"));
                 $("#DialogContent").html(data.text);
-                $("#DialogFinished").removeClass("hidden");
+                showElements($("#DialogFinished"));
             }
         });
     });
     $("#perform_update").click(function() {
-        $("#DialogHeader").removeClass("hidden");
-        $("#spinner2").show();
+        showElements($("#DialogHeader"));
+        showElements($("#spinner2"));
         $.ajax({
             type: "POST",
             dataType: "json",
@@ -872,26 +968,18 @@ $(function() {
         $("#flash_danger").remove();
         $.post(getPath() + request_path, $(this).closest("form").serialize(), function(data) {
             $('#config_upload_formats').val(data.config_upload);
-            if(data.reboot) {
+            if (data.reboot) {
                 $("#spinning_success").show();
-                var rebootInterval = setInterval(function(){
-                    $.get({
-                        url:getPath() + "/admin/alive",
-                        success: function (d, statusText, xhr) {
-                            if (xhr.status < 400) {
-                                $("#spinning_success").hide();
-                                clearInterval(rebootInterval);
-                                if (data.result) {
-                                    handle_response(data.result);
-                                    data.result = "";
-                                }
-                            }
-                        },
-                    });
-                }, 1000);
+                waitForAdminAlive(function () {
+                    $("#spinning_success").hide();
+                    if (data.result) {
+                        handle_response(data.result);
+                        data.result = "";
+                    }
+                });
             } else {
                 handle_response(data.result);
-            }
+            }           
         });
     });
 
@@ -908,6 +996,9 @@ $(function() {
     });
 
     $("#fileModal").on("show.bs.modal", function(e) {
+        $("#file_show_hidden").attr("aria-pressed", "false").removeClass("active")
+            .text($("#file_show_hidden").data("show-label"));
+        $("#file_table .file-hidden").addClass("hidden");
         var target = $(e.relatedTarget);
         var path = $("#" + target.data("link"))[0].value;
         var folder = target.data("folderonly");
@@ -918,6 +1009,14 @@ $(function() {
         $("#file_confirm").data("filefilter", (typeof filter === 'undefined') ? "" : filter);
         $("#file_confirm").data("newfile", target.data("newfile"));
         fillFileTable(path,"dir", folder, filter);
+    });
+
+    $("#file_show_hidden").click(function() {
+        var showHidden = $(this).attr("aria-pressed") !== "true";
+        $(this).attr("aria-pressed", showHidden ? "true" : "false")
+            .toggleClass("active", showHidden)
+            .text($(this).data(showHidden ? "hide-label" : "show-label"));
+        $("#file_table .file-hidden").toggleClass("hidden", !showHidden);
     });
 
     $("#file_confirm").click(function() {
@@ -941,23 +1040,23 @@ $(function() {
     });
 
     $(window).resize(function() {
-        $(".discover .row").isotope("layout");
+        $(".discover .row.display-flex").isotope("layout");
     });
 
     $("#import_ldap_users").click(function() {
-        $("#DialogHeader").addClass("hidden");
-        $("#DialogFinished").addClass("hidden");
+        hideElements($("#DialogHeader"));
+        hideElements($("#DialogFinished"));
         $("#DialogContent").html("");
-        $("#spinner2").show();
+        showElements($("#spinner2"));
         $.ajax({
             method:"post",
             contentType: "application/json; charset=utf-8",
             dataType: "json",
             url: getPath() + "/import_ldap_users",
             success: function success(data) {
-                $("#spinner2").hide();
+                hideElements($("#spinner2"));
                 $("#DialogContent").html(data.text);
-                $("#DialogFinished").removeClass("hidden");
+                showElements($("#DialogFinished"));
             }
         });
     });
@@ -966,7 +1065,7 @@ $(function() {
         $(this).parent().find("a.author-name").slice($(this).data("authors-max")).toggle();
         $(this).parent().find("span.author-hidden-divider").toggle();
         $(this).html() === $(this).data("collapse-caption") ? $(this).html("(...)") : $(this).html($(this).data("collapse-caption"));
-        $(".discover .row").isotope("layout");
+        $(".discover .row.display-flex").isotope("layout");
     });
 
     $(".update-view").click(function(e) {

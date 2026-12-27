@@ -9,6 +9,7 @@ __pycache__/
 .python-version
 env/
 venv/
+.venv/
 eggs/
 dist/
 executable/
@@ -24,6 +25,7 @@ vendor/
 *.db
 *.log
 cps/cache
+scripts/stamp-yt-dlp-update.timer
 
 .idea/
 *.bak

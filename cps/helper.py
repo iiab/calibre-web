@@ -25,6 +25,8 @@ import re
 import regex
 import shutil
 import socket
+import threading
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import requests
 import unidecode
@@ -34,19 +36,22 @@ from flask import send_from_directory, make_response, abort, url_for, Response, 
 from flask_babel import gettext as _
 from flask_babel import lazy_gettext as N_
 from flask_babel import get_locale
+from flask_babel import force_locale
 from .cw_login import current_user
 from sqlalchemy.sql.expression import true, false, and_, or_, text, func
-from sqlalchemy.exc import InvalidRequestError, OperationalError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
 from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash
-from markupsafe import escape
+from werkzeug.wsgi import ClosingIterator
+from functools import partial
+from markupsafe import escape, Markup
 from urllib.parse import quote
 
 try:
     from . import cw_advocate
     from .cw_advocate.exceptions import UnacceptableAddressException
     use_advocate = True
-except ImportError as e:
+except ImportError:
     use_advocate = False
     advocate = requests
     UnacceptableAddressException = MissingSchema = BaseException
@@ -58,8 +63,10 @@ from . import logger, config, db, ub, fs
 from . import gdriveutils as gd
 from .constants import (STATIC_DIR as _STATIC_DIR, CACHE_TYPE_THUMBNAILS, THUMBNAIL_TYPE_COVER, THUMBNAIL_TYPE_SERIES,
                         SUPPORTED_CALIBRE_BINARIES)
+from . import constants
+from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .subproc_wrapper import process_wait
-from .services.worker import WorkerThread
+from .services.worker import WorkerThread, TaskMarkup
 from .tasks.mail import TaskEmail
 from .tasks.thumbnail import TaskClearCoverThumbnailCache, TaskGenerateCoverThumbnails
 from .tasks.metadata_backup import TaskBackupMetadata
@@ -68,15 +75,10 @@ from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub
 from .embed_helper import do_calibre_export
 
 log = logger.create()
-
-try:
-    from wand.image import Image
-    from wand.exceptions import MissingDelegateError, BlobError
-    use_IM = True
-except (ImportError, RuntimeError) as e:
-    log.debug('Cannot import Image, generating covers from non jpg files will not work: %s', e)
-    use_IM = False
-    MissingDelegateError = BaseException
+_gdrive_download_locks = defaultdict(threading.Lock)
+from .imagemagick import Image, MissingDelegateError, BlobError, use_IM, import_error as im_import_error
+if not use_IM:
+    log.debug('Cannot import Image, generating covers from non jpg files will not work: %s', im_import_error)
 
 
 # Convert existing book entry to new format
@@ -105,8 +107,8 @@ def convert_book_format(book_id, calibre_path, old_book_format, new_book_format,
         settings['body'] = _('This Email has been sent via Calibre-Web.')
     else:
         settings = dict()
-    link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book.id), escape(book.title))  # prevent xss
-    txt = "{} -> {}: {}".format(
+    link = Markup('<a href="{}">{}</a>').format(url_for('web.show_book', book_id=book.id), book.title)  # prevent xss
+    txt = Markup("{} -> {}: {}").format(
            old_book_format.upper(),
            new_book_format.upper(),
            link)
@@ -127,23 +129,47 @@ def send_test_mail(ereader_mail, user_name):
 
 
 # Send registration email or password reset email, depending on parameter resend (False means welcome email)
-def send_registration_mail(e_mail, user_name, default_password, resend=False):
-    txt = "Hi %s!\r\n" % user_name
-    if not resend:
-        txt += "Your account at Calibre-Web has been created.\r\n"
-    txt += "Please log in using the following information:\r\n"
-    txt += "Username: %s\r\n" % user_name
-    txt += "Password: %s\r\n" % default_password
-    txt += "Don't forget to change your password after your first login.\r\n"
-    txt += "Regards,\r\n\r\n"
-    txt += "Calibre-Web"
+def send_registration_mail(e_mail, user_name, default_password, resend=False, locale=None):
+    with force_locale(locale or config.config_default_locale):
+        txt = _("Hi %(name)s!", name=user_name) + "\r\n"
+        if not resend:
+            txt += _("Your account at Calibre-Web has been created.") + "\r\n"
+        txt += _("Please log in using the following information:") + "\r\n"
+        txt += _("Username: %(name)s", name=user_name) + "\r\n"
+        txt += _("Password: %(password)s", password=default_password) + "\r\n"
+        txt += _("Don't forget to change your password after your first login.") + "\r\n"
+        txt += _("Regards") + "\r\n\r\n"
+        txt += "Calibre-Web"
+        subject = _('Get Started with Calibre-Web')
     WorkerThread.add(None, TaskEmail(
-        subject=_('Get Started with Calibre-Web'),
+        subject=subject,
         filepath=None,
         attachment=None,
         settings=config.get_mail_settings(),
         recipient=e_mail,
         task_message=N_("Registration Email for user: %(name)s", name=user_name),
+        text=txt
+    ))
+    return
+
+
+def send_password_reset_mail(e_mail, user_name, reset_link, locale=None):
+    with force_locale(locale or config.config_default_locale):
+        txt = _("Hi %(name)s!", name=user_name) + "\r\n"
+        txt += _("You requested a password reset for your Calibre-Web account.") + "\r\n"
+        txt += _("Use the following link to set a new password:") + "\r\n"
+        txt += reset_link + "\r\n"
+        txt += _("If you did not request this, you can ignore this email.") + "\r\n"
+        txt += _("Regards") + "\r\n\r\n"
+        txt += "Calibre-Web"
+        subject = _('Reset your Calibre-Web password')
+    WorkerThread.add(None, TaskEmail(
+        subject=subject,
+        filepath=None,
+        attachment=None,
+        settings=config.get_mail_settings(),
+        recipient=e_mail,
+        task_message=N_("Password reset email for user: %(name)s", name=user_name),
         text=txt
     ))
     return
@@ -227,7 +253,7 @@ def send_mail(book_id, book_format, convert, ereader_mail, calibrepath, user_id)
         if entry.format.upper() == book_format.upper():
             converted_file_name = entry.name + '.' + book_format.lower()
             link = '<a href="{}">{}</a>'.format(url_for('web.show_book', book_id=book_id), escape(book.title))
-            email_text = N_("%(book)s send to eReader", book=link)
+            email_text = TaskMarkup(N_("%(book)s send to eReader", book=link))
             for email in ereader_mail.split(','):
                 email = strip_whitespaces(email)
                 WorkerThread.add(user_id, TaskEmail(_("Send to eReader"), book.path, converted_file_name,
@@ -310,20 +336,41 @@ def edit_book_read_status(book_id, read_status=None):
         if not book:
             read_book = ub.ReadBook(user_id=current_user.id, book_id=book_id)
             book = read_book
-        if read_status is None:
-            if book.read_status == ub.ReadBook.STATUS_FINISHED:
-                book.read_status = ub.ReadBook.STATUS_UNREAD
+
+        def update_read_book(read_book):
+            if read_status is None:
+                if read_book.read_status == ub.ReadBook.STATUS_FINISHED:
+                    read_book.read_status = ub.ReadBook.STATUS_UNREAD
+                else:
+                    read_book.read_status = ub.ReadBook.STATUS_FINISHED
             else:
-                book.read_status = ub.ReadBook.STATUS_FINISHED
+                read_book.read_status = (
+                    ub.ReadBook.STATUS_FINISHED if read_status is True else ub.ReadBook.STATUS_UNREAD
+                )
+            if not read_book.kobo_reading_state:
+                kobo_reading_state = ub.KoboReadingState(user_id=read_book.user_id, book_id=book_id)
+                kobo_reading_state.current_bookmark = ub.KoboBookmark()
+                kobo_reading_state.statistics = ub.KoboStatistics()
+                read_book.kobo_reading_state = kobo_reading_state
+
+        update_read_book(book)
+        ub.session.add(book)
+        try:
+            ub.session.commit()
+        except IntegrityError:
+            ub.session.rollback()
+            book = (ub.session.query(ub.ReadBook)
+                    .filter(ub.ReadBook.user_id == int(current_user.id), ub.ReadBook.book_id == book_id)
+                    .one())
+            update_read_book(book)
+            ub.session.add(book)
+            ub.session_commit("Book {} readbit toggled".format(book_id))
+        except OperationalError as ex:
+            ub.session.rollback()
+            log.error_or_exception(ex)
+            return _("Read status could not set: %(error)s", error=ex.orig)
         else:
-            book.read_status = ub.ReadBook.STATUS_FINISHED if read_status == True else ub.ReadBook.STATUS_UNREAD
-        if not book.kobo_reading_state:
-            kobo_reading_state = ub.KoboReadingState(user_id=current_user.id, book_id=book_id)
-            kobo_reading_state.current_bookmark = ub.KoboBookmark()
-            kobo_reading_state.statistics = ub.KoboStatistics()
-            book.kobo_reading_state = kobo_reading_state
-        ub.session.merge(book)
-        ub.session_commit("Book {} readbit toggled".format(book_id))
+            log.info("Book {} readbit toggled".format(book_id))
     else:
         try:
             calibre_db.create_functions(config)
@@ -411,7 +458,7 @@ def rename_all_files_on_change(one_book, new_path, old_path, all_new_name, gdriv
                 gd.moveGdriveFileRemote(g_file, all_new_name + '.' + file_format.format.lower())
                 gd.updateDatabaseOnEdit(g_file['id'], all_new_name + '.' + file_format.format.lower())
             else:
-                log.error("File {} not found on gdrive"
+                log.error("File {}/{} not found on gdrive"
                           .format(old_path, file_format.name + '.' + file_format.format.lower()))
 
         # change name in Database
@@ -436,7 +483,27 @@ def rename_author_path(first_author, old_author_dir, renamed_author, calibre_pat
                 os.rename(old_author_path, new_author_path)
             except OSError:
                 try:
-                    shutil.move(old_author_path, new_author_path)
+                    if os.path.exists(new_author_path) and os.path.samefile(old_author_path, new_author_path):
+                        temporary_path = old_author_path + "." + str(uuid4())
+                        os.rename(old_author_path, temporary_path)
+                        try:
+                            os.rename(temporary_path, new_author_path)
+                        except OSError:
+                            os.rename(temporary_path, old_author_path)
+                            raise
+                    elif os.path.isdir(new_author_path):
+                        # shutil.move would nest the old author folder inside the destination.
+                        for source_dir, _dirnames, files in os.walk(old_author_path, topdown=False):
+                            destination_dir = os.path.join(
+                                new_author_path, os.path.relpath(source_dir, old_author_path)
+                            )
+                            os.makedirs(destination_dir, exist_ok=True)
+                            for filename in files:
+                                shutil.move(os.path.join(source_dir, filename),
+                                            os.path.join(destination_dir, filename))
+                            os.rmdir(source_dir)
+                    else:
+                        shutil.move(old_author_path, new_author_path)
                 except OSError as ex:
                     log.error("Rename author from: %s to %s: %s", old_author_path, new_author_path, ex)
                     log.error_or_exception(ex)
@@ -543,6 +610,8 @@ def move_files_on_change(calibre_path, new_author_dir, new_titledir, localbook, 
         else:
             # Check new path is not valid path
             if not os.path.exists(new_path):
+                # Ensure destination author folder exists before moving
+                os.makedirs(os.path.dirname(new_path), exist_ok=True)
                 # move original path to new path
                 log.debug("Moving title: %s to %s", path, new_path)
                 shutil.move(path, new_path)
@@ -595,11 +664,28 @@ def reset_password(user_id):
         password = generate_random_password(config.config_password_min_length)
         existing_user.password = generate_password_hash(password)
         ub.session.commit()
-        send_registration_mail(existing_user.email, existing_user.name, password, True)
+        send_registration_mail(existing_user.email, existing_user.name, password, True, existing_user.locale)
         return 1, existing_user.name
     except Exception:
         ub.session.rollback()
         return 0, None
+
+
+def create_password_reset_token(user_id, expiration_minutes=30):
+    auth_token = ub.RemoteAuthToken()
+    auth_token.user_id = user_id
+    auth_token.expiration = datetime.now() + timedelta(minutes=expiration_minutes)
+    auth_token.token_type = 2
+    try:
+        ub.session.query(ub.RemoteAuthToken).filter(ub.RemoteAuthToken.user_id == user_id).\
+            filter(ub.RemoteAuthToken.token_type == 2).delete()
+        ub.session.add(auth_token)
+        ub.session.commit()
+        return auth_token.auth_token
+    except (OperationalError, InvalidRequestError) as err:
+        ub.session.rollback()
+        log.error_or_exception(err)
+        return None
 
 
 def generate_random_password(min_length):
@@ -844,7 +930,7 @@ def save_cover_from_url(url, book_path):
     except MissingDelegateError as ex:
         log.info(u'File Format Error %s', ex)
         return False, _("Cover Format Error")
-    except UnacceptableAddressException as e:
+    except UnacceptableAddressException:
         log.error("Localhost or local network was accessed for cover upload")
         return False, _("You are not allowed to access localhost or the local network for cover uploads")
 
@@ -903,10 +989,17 @@ def save_cover(img, book_path):
 
     if config.config_use_google_drive:
         tmp_dir = get_temp_dir()
-        ret, message = save_cover_from_filestorage(tmp_dir, "uploaded_cover.jpg", img)
+        temporary_cover = str(uuid4()) + ".jpg"
+        ret, message = save_cover_from_filestorage(tmp_dir, temporary_cover, img)
         if ret is True:
-            gd.uploadFileToEbooksFolder(os.path.join(book_path, 'cover.jpg').replace("\\", "/"),
-                                        os.path.join(tmp_dir, "uploaded_cover.jpg"))
+            try:
+                gd.uploadFileToEbooksFolder(os.path.join(book_path, 'cover.jpg').replace("\\", "/"),
+                                            os.path.join(tmp_dir, temporary_cover))
+            finally:
+                try:
+                    os.remove(os.path.join(tmp_dir, temporary_cover))
+                except OSError as ex:
+                    log.warning('Failed to remove temporary cover %s: %s', temporary_cover, ex)
             log.info("Cover is saved on Google Drive")
             return True, None
         else:
@@ -915,57 +1008,119 @@ def save_cover(img, book_path):
         return save_cover_from_filestorage(os.path.join(config.get_book_path(), book_path), "cover.jpg", img)
 
 
+def _metadata_edit_dir(book_format):
+    # None means no metadata edit: calibredb cannot write audio/video
+    if book_format.lower() in constants.EXTENSIONS_VIDEO | constants.EXTENSIONS_AUDIO:
+        return None
+    try:
+        return get_temp_dir()
+    except OSError as ex:
+        log.warning('Unable to create metadata temp directory: %s', ex)
+        return None
+
+
+def _apply_metadata_edit(book, book_format, source_path, edit_dir):
+    # Returns (directory, name) of the edited copy, or (None, None) when the edit fails
+    if book_format == "kepub":
+        try:
+            return do_kepubify_metadata_replace(book, source_path, edit_dir)
+        except Exception as ex:
+            log.error('Metadata edit failed for %s, serving the original file: %s', source_path, ex)
+            return None, None
+    return do_calibre_export(book.id, book_format, edit_dir)
+
+
+def _remove_staged_files(paths):
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError as ex:
+            log.warning('Failed to remove staged download %s: %s', path, ex)
+
+
+def _no_proxy_buffering(response):
+    # Stop reverse proxies such as nginx from copying the whole body into their own temp files
+    response.headers["X-Accel-Buffering"] = "no"
+    return response
+
+
 def do_download_file(book, book_format, client, data, headers):
     book_name = data.name
-    download_name = filename = None
+    if client == "kobo" and book_format == "kepub" and "Content-Disposition" in headers:
+        headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
+    embed = config.config_embed_metadata and (
+        (book_format == "kepub" and config.config_kepubifypath) or
+        (book_format != "kepub" and config.config_binariesdir))
+    edit_dir = _metadata_edit_dir(book_format) if embed else None
+    staged_paths = []
     if config.config_use_google_drive:
-        # startTime = time.time()
         df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
-        # log.debug('%s', time.time() - startTime)
-        if df:
-            if config.config_embed_metadata and (
-                 (book_format == "kepub" and config.config_kepubifypath) or
-                 (book_format != "kepub" and config.config_binariesdir)):
-                output_path = os.path.join(config.config_calibre_dir, book.path)
-                if not os.path.exists(output_path):
-                    os.makedirs(output_path)
-                output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
-                gd.downloadFile(book.path, book_name + "." + book_format, output)
-                if book_format == "kepub" and config.config_kepubifypath:
-                    filename, download_name = do_kepubify_metadata_replace(book, output)
-                elif book_format != "kepub" and config.config_binariesdir:
-                    filename, download_name = do_calibre_export(book.id, book_format)
-            else:
-                return gd.do_gdrive_download(df, headers)
-        else:
+        if not df:
             abort(404)
+        if edit_dir is None:
+            return _no_proxy_buffering(gd.do_gdrive_download(df, headers))
+        output_path = get_temp_dir()
+        os.makedirs(output_path, exist_ok=True)
+        source_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
+        staged_paths.append(source_path)
+        try:
+            with _gdrive_download_locks[book.id]:
+                gd.downloadFile(book.path, book_name + "." + book_format, source_path)
+                edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
+                if edited_dir is None:
+                    fallback_path = os.path.join(output_path, str(uuid4()) + "." + book_format)
+                    os.replace(source_path, fallback_path)
+                    staged_paths[0] = fallback_path
+                    source_path = fallback_path
+                else:
+                    _remove_staged_files([source_path])
+                    staged_paths.remove(source_path)
+        except BaseException:
+            _remove_staged_files(staged_paths)
+            raise
+        source_dir = output_path
     else:
-        filename = os.path.join(config.get_book_path(), book.path)
-        if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
-            # ToDo: improve error handling
-            log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
+        source_dir = os.path.join(config.get_book_path(), book.path)
+        source_path = os.path.join(source_dir, book_name + "." + book_format)
 
-        if client == "kobo" and book_format == "kepub":
-            headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
-
-        if book_format == "kepub" and config.config_kepubifypath and config.config_embed_metadata:
-            filename, download_name = do_kepubify_metadata_replace(book, os.path.join(filename,
-                                                                                      book_name + "." + book_format))
-        elif book_format != "kepub" and config.config_binariesdir and config.config_embed_metadata:
-            filename, download_name = do_calibre_export(book.id, book_format)
+    filename, download_name = source_dir, book_name
+    if edit_dir and not config.config_use_google_drive:
+        edited_dir, edited_name = _apply_metadata_edit(book, book_format, source_path, edit_dir)
+        if edited_dir is None:
+            log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
+                        book.id, book_name)
         else:
-            download_name = book_name
+            filename, download_name = edited_dir, edited_name
+            staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
+    elif config.config_use_google_drive:
+        if edited_dir is None:
+            download_name = os.path.splitext(os.path.basename(source_path))[0]
+        else:
+            filename, download_name = edited_dir, edited_name
+            staged_paths.append(os.path.join(edited_dir, edited_name + "." + book_format))
 
-    response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    file_path = os.path.join(filename, download_name + "." + book_format)
+    if not os.path.isfile(file_path):
+        log.error('File not found: %s', file_path)
+        _remove_staged_files(staged_paths)
+        abort(404)
+    try:
+        response = make_response(send_from_directory(filename, download_name + "." + book_format))
+    except BaseException:
+        _remove_staged_files(staged_paths)
+        raise
+    if staged_paths:
+        # Flask passes file bodies through untouched, so wrap the body itself: its close() runs after the transfer
+        response.response = ClosingIterator(response.response, [partial(_remove_staged_files, staged_paths)])
     # ToDo Check headers parameter
     for element in headers:
         response.headers[element[0]] = element[1]
     log.info('Downloading file: \'%s\' by %s - %s', format(os.path.join(filename, book_name + "." + book_format)),
              current_user.name, request.headers.get('X-Forwarded-For', request.remote_addr))
-    return response
+    return _no_proxy_buffering(response)
 
 
-def do_kepubify_metadata_replace(book, file_path):
+def do_kepubify_metadata_replace(book, file_path, tmp_dir=None):
     custom_columns = (calibre_db.session.query(db.CustomColumns)
                       .filter(db.CustomColumns.mark_for_delete == 0)
                       .filter(db.CustomColumns.datatype.notin_(db.cc_exceptions))
@@ -974,10 +1129,20 @@ def do_kepubify_metadata_replace(book, file_path):
     tree, cf_name = get_content_opf(file_path)
     package = create_new_metadata_backup(book, custom_columns, current_user.locale, _("Cover"), lang_type=2)
     content = replace_metadata(tree, package)
-    tmp_dir = get_temp_dir()
+    tmp_dir = tmp_dir or get_temp_dir()
     temp_file_name = str(uuid4())
     # open zipfile and replace metadata block in content.opf
-    updateEpub(file_path, os.path.join(tmp_dir, temp_file_name + ".kepub"), cf_name, content)
+    output_path = os.path.join(tmp_dir, temp_file_name + ".kepub")
+    try:
+        updateEpub(file_path, output_path, cf_name, content)
+    except Exception:
+        try:
+            os.remove(output_path)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            log.warning('Failed to remove partial metadata export %s: %s', output_path, ex)
+        raise
     return tmp_dir, temp_file_name
 
 
@@ -988,12 +1153,12 @@ def check_unrar(unrar_location):
     if not unrar_location:
         return
 
-    if not os.path.exists(unrar_location):
-        return _('UnRar binary file not found')
+    unrar_binary = resolve_binary_path(unrar_location, SUPPORTED_UNRAR_BINARIES)
+    if not unrar_binary:
+        return _('Please specify a valid UnRar directory')
 
     try:
-        unrar_location = [unrar_location]
-        value = process_wait(unrar_location, pattern='UNRAR (.*) freeware')
+        value = process_wait([unrar_binary], pattern='UNRAR (.*) freeware')
         if value:
             version = value.group(1)
             log.debug("UnRar version %s", version)
@@ -1139,3 +1304,22 @@ def set_all_metadata_dirty():
                                               set_dirty=True,
                                               task_message=N_("Queue all books for metadata backup")),
                      hidden=False)
+
+
+def get_browseable_custom_column(column_id):
+    for column in calibre_db.get_browseable_cc_columns(config):
+        if column.id == column_id:
+            return column
+    return None
+
+
+def custom_column_page(column_id):
+    return 'custom_column_' + str(column_id)
+
+
+def format_custom_column_value(column, value):
+    if value is None:
+        return ''
+    if column.datatype == 'rating':
+        return '%.1f' % (value / 2)
+    return str(value)

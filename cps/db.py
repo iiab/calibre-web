@@ -20,6 +20,7 @@
 import os
 import re
 import json
+import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 import unidecode
@@ -33,7 +34,7 @@ from sqlalchemy import String, Integer, Boolean, TIMESTAMP, Float
 from sqlalchemy.orm import relationship, sessionmaker, scoped_session, selectinload
 from sqlalchemy.orm.collections import InstrumentedList
 from sqlalchemy.ext.declarative import DeclarativeMeta
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, InvalidRequestError
 try:
     # Compatibility with sqlalchemy 2.0
     from sqlalchemy.orm import declarative_base
@@ -55,6 +56,7 @@ log = logger.create()
 
 cc_exceptions = ['composite', 'series']
 cc_classes = {}
+_cc_classes_lock = threading.Lock()
 
 Base = declarative_base()
 
@@ -415,7 +417,7 @@ class Books(Base):
     last_modified = Column(TIMESTAMP, default=lambda: datetime.now(timezone.utc))
     path = Column(String, default="", nullable=False)
     has_cover = Column(Integer, default=0)
-    uuid = Column(String)
+    uuid = Column(String, default=lambda: str(uuid4()))
     # isbn = Column(String(collation='NOCASE'), default="")
     # flags = Column(Integer, nullable=False, default=1)
 
@@ -449,7 +451,14 @@ class Books(Base):
 
     @property
     def atom_timestamp(self):
-        return self.timestamp.strftime('%Y-%m-%dT%H:%M:%S+00:00') or ''
+        # OPDS atom:updated is defined as "the most recent instant in time
+        # when the entry was modified". Books.timestamp is the date added and
+        # never changes after import, so metadata and cover edits were
+        # invisible to OPDS sync clients. Use last_modified, which Calibre
+        # updates on every metadata or cover change; fall back to timestamp
+        # only if last_modified happens to be missing.
+        t = self.last_modified or self.timestamp
+        return t.strftime('%Y-%m-%dT%H:%M:%S+00:00') if t else ''
 
 
 class CustomColumns(Base):
@@ -519,7 +528,7 @@ class AlchemyEncoder(json.JSONEncoder):
                             if hasattr(ele, 'value'):       # converter for custom_column values
                                 el.append(str(ele.value))
                             elif ele.get:
-                                el.append(ele.get())
+                                el.append(str(ele.get()))
                             else:
                                 el.append(json.dumps(ele, cls=AlchemyEncoder))
                         if field == 'authors':
@@ -594,7 +603,7 @@ class CalibreDB:
                           'id': Column(Integer, primary_key=True)}
                 if row.datatype == 'float':
                     ccdict['value'] = Column(Float)
-                elif row.datatype == 'int':
+                elif row.datatype in ('int', 'rating'):
                     ccdict['value'] = Column(Integer)
                 elif row.datatype == 'datetime':
                     ccdict['value'] = Column(TIMESTAMP)
@@ -640,8 +649,8 @@ class CalibreDB:
                                          connect_args={'check_same_thread': False},
                                          poolclass=StaticPool)
             with check_engine.begin() as connection:
-                connection.execute(text("attach database '{}' as calibre;".format(dbpath)))
-                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path)))
+                connection.execute(text("attach database '{}' as calibre;".format(dbpath.replace("'", "''"))))
+                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path.replace("'", "''"))))
                 local_session = scoped_session(sessionmaker())
                 local_session.configure(bind=connection)
                 database_uuid = local_session().query(Library_Id).one_or_none()
@@ -653,9 +662,11 @@ class CalibreDB:
         return True, db_change
 
     def teardown(self, exception):
-        ctx = g.get("lib_sql")
+        ctx = g.pop("lib_sql", None)
         if ctx:
-            ctx.close()
+            engine = ctx.get_bind()
+            ctx.remove()
+            engine.dispose()
 
     @property
     def session(self):
@@ -690,12 +701,12 @@ class CalibreDB:
             engine = create_engine('sqlite://',
                                        echo=False,
                                        isolation_level="SERIALIZABLE",
-                                       connect_args={'check_same_thread': False},
+                                       connect_args={'check_same_thread': False, 'timeout': 30},
                                        poolclass=StaticPool)
             with engine.begin() as connection:
                 connection.execute(text('PRAGMA cache_size = 10000;'))
-                connection.execute(text("attach database '{}' as calibre;".format(dbpath)))
-                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path)))
+                connection.execute(text("attach database '{}' as calibre;".format(dbpath.replace("'", "''"))))
+                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path.replace("'", "''"))))
 
             conn = engine.connect()
             # conn.text_factory = lambda b: b.decode(errors = 'ignore') possible fix for #1302
@@ -705,13 +716,16 @@ class CalibreDB:
 
         cls.config.db_configured = True
 
-        if not cc_classes:
-            try:
-                cc = conn.execute(text("SELECT id, datatype FROM custom_columns"))
-                cls.setup_db_cc_classes(cc)
-            except OperationalError as e:
-                log.error_or_exception(e)
-                return None
+        try:
+            cc = list(conn.execute(text("SELECT id, datatype FROM custom_columns")))
+            # Requests run in parallel threads: only one may define the classes for a new column
+            with _cc_classes_lock:
+                missing_cc = cc if not cc_classes else [row for row in cc if row[0] not in cc_classes]
+                if missing_cc:
+                    cls.setup_db_cc_classes(missing_cc)
+        except OperationalError as e:
+            log.error_or_exception(e)
+            return None
 
         return scoped_session(sessionmaker(autocommit=False,
                                            autoflush=False,
@@ -745,8 +759,9 @@ class CalibreDB:
                                             int(current_user.id) == ub.ArchivedBook.user_id), isouter=True)
                 .filter(self.common_filters(allow_show_archived)).first())
 
-    def get_book_by_uuid(self, book_uuid):
-        return self.session.query(Books).filter(Books.uuid == book_uuid).first()
+    def get_book_by_uuid(self, book_uuid, allow_show_archived=False):
+        return self.session.query(Books).filter(Books.uuid == book_uuid). \
+            filter(self.common_filters(allow_show_archived)).first()
 
     def get_book_format(self, book_id, file_format):
         return self.session.query(Data).filter(Data.book == book_id).filter(Data.format == file_format).first()
@@ -900,11 +915,13 @@ class CalibreDB:
     def order_authors(self, entries, list_return=False, combined=False):
         for entry in entries:
             if combined:
-                sort_authors = entry.Books.author_sort.split('&')
+                author_sort = entry.Books.author_sort
                 authors_list = entry.Books.authors
             else:
-                sort_authors = entry.author_sort.split('&')
+                author_sort = entry.author_sort
                 authors_list = entry.authors
+            # author_sort is nullable in Calibre's schema, fall back to the unsorted author list
+            sort_authors = author_sort.split('&') if author_sort else []
 
             # Create dictionary for O(1) lookup instead of nested loops
             authors_by_sort = {}
@@ -969,7 +986,7 @@ class CalibreDB:
         if not hasattr(self, '_fts_available'):
             try:
                 result = self.session.execute(
-                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='books_fts'")
+                    text("SELECT name FROM calibre.sqlite_master WHERE type='table' AND name='books_fts'")
                 ).fetchone()
                 self._fts_available = result is not None
             except Exception:
@@ -979,10 +996,15 @@ class CalibreDB:
             try:
                 # Escape FTS5 special characters to prevent query errors
                 term_fts = term.replace('"', '""')
-                # Wrap in quotes for phrase matching and better accuracy
+                # AND of quoted tokens: matches the traditional search
+                # semantics (e.g. "First Last" finds an author stored as
+                # "Last, First"), unlike a phrase query which requires
+                # the tokens in order. The table name left of MATCH must
+                # stay unqualified or SQLite parses it as a column.
+                fts_query = " AND ".join('"' + t + '"' for t in term_fts.split())
                 fts_results = self.session.execute(
-                    text("SELECT DISTINCT rowid FROM books_fts WHERE books_fts MATCH :term"),
-                    {"term": f'"{term_fts}"'}
+                    text("SELECT DISTINCT rowid FROM calibre.books_fts WHERE books_fts MATCH :term"),
+                    {"term": fts_query}
                 ).fetchall()
                 if fts_results:
                     fts_ids = [r[0] for r in fts_results]
@@ -1049,7 +1071,11 @@ class CalibreDB:
         return base_query.filter(or_(*filter_expression))
 
     def get_cc_columns(self, config, filter_config_custom_read=False):
-        tmp_cc = self.session.query(CustomColumns).filter(CustomColumns.datatype.notin_(cc_exceptions)).all()
+        try:
+            tmp_cc = self.session.query(CustomColumns).filter(CustomColumns.datatype.notin_(cc_exceptions)).all()
+        except (OperationalError, InvalidRequestError) as ex:
+            log.warning("Unable to load custom columns: %s", ex)
+            return []
         cc = []
         r = None
         if config.config_columns_to_ignore:
@@ -1063,6 +1089,19 @@ class CalibreDB:
             cc.append(col)
 
         return cc
+
+    def get_browseable_cc_columns(self, config):
+        sidebar_settings = getattr(config, "config_custom_sidebar_columns", None) or {}
+        browseable = []
+        for col in self.get_cc_columns(config, filter_config_custom_read=True):
+            str_id = str(col.id)
+            if str_id in sidebar_settings:
+                if sidebar_settings[str_id]:
+                    browseable.append(col)
+            else:
+                if getattr(col, 'normalized', False) and col.datatype in ('text', 'enumeration', 'rating'):
+                    browseable.append(col)
+        return browseable
 
     # read search results from calibre-database and return it (function is used for feed and simple search
     def get_search_results(self, term, config, offset=None, order=None, limit=None, *join):
@@ -1108,7 +1147,7 @@ class CalibreDB:
                     .group_by(text('books_languages_link.lang_code')).all()
             tags = list()
             for lang in languages:
-                tag = Category(isoLanguages.get_language_name(get_locale(), None, lang[0].lang_code), lang[0].lang_code)
+                tag = Category(isoLanguages.get_language_name(get_locale(), lang[0].lang_code), lang[0].lang_code)
                 tags.append([tag, lang[1]])
             # Append all books without language to list
             if not return_all_languages:
@@ -1118,7 +1157,7 @@ class CalibreDB:
                                  .filter(self.common_filters())
                                  .count())
                 if no_lang_count:
-                    tags.append([Category(_("None"), None, "none"), no_lang_count])
+                    tags.append([Category(_("None"), "None", "none"), no_lang_count])
             return sorted(tags, key=lambda x: x[0].name.lower(), reverse=reverse_order)
         else:
             if not languages:

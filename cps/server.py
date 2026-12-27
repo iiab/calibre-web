@@ -33,7 +33,8 @@ try:
     VERSION = 'Gevent ' + _version
     _GEVENT = True
 except ImportError:
-    from .tornado_wsgi import MyWSGIContainer
+    from .tornado_wsgi import MyWSGIContainer, UploadRoutingApplication
+    from .file_helper import get_upload_spool_dir
     from tornado.httpserver import HTTPServer
     from tornado.ioloop import IOLoop
     from tornado import netutil
@@ -41,7 +42,7 @@ except ImportError:
     VERSION = 'Tornado ' + _version
     _GEVENT = False
 
-from . import logger
+from . import logger, constants
 
 
 log = logger.create()
@@ -216,9 +217,10 @@ class WebServer(object):
         try:
             sock, output = self._make_gevent_listener()
             log.info('Starting Gevent server on %s', output)
-            # Also print to stdout so interactive terminals show a clear success message
             try:
-                print(f"Calibre-Web: server started on {output}")
+                # Also print to stdout so interactive terminals show a clear success message
+                if constants.APP_MODE not in ['development', 'test']:
+                    print(f"Calibre-Web: server started on {output}")
             except Exception:
                 print(f"Calibre-Web: error {output}")
                 pass
@@ -246,9 +248,12 @@ class WebServer(object):
             import asyncio
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         try:
-            # Max Buffersize set to 10GB
-            http_server = HTTPServer(MyWSGIContainer(self.app),
-                                     max_buffer_size=1024 * 1024 * 1024 * 10,
+            # Matches the upload limit of IIAB's nginx. Multipart uploads are parsed as they arrive, with file
+            # parts spooled to TMPDIR; other request bodies are still held in RAM up to this size.
+            application = UploadRoutingApplication(MyWSGIContainer(self.app), get_upload_spool_dir)
+            http_server = HTTPServer(application,
+                                     max_buffer_size=constants.UPLOAD_MAX_BYTES,
+                                     max_body_size=constants.UPLOAD_MAX_BYTES,
                                      ssl_options=self.ssl_args)
 
             unix_socket_file = os.environ.get("CALIBRE_UNIX_SOCKET")
@@ -274,7 +279,8 @@ class WebServer(object):
             log.info('Starting Tornado server on %s', output)
             # Also print to stdout so interactive terminals show a clear success message
             try:
-                print(f"Calibre-Web: server started on {output}")
+                if constants.APP_MODE not in ['development', 'test']:
+                    print(f"Calibre-Web: server started on {output}")
             except Exception:
                 print(f"Calibre-Web: error {output}")
                 pass
@@ -282,6 +288,10 @@ class WebServer(object):
             self.wsgiserver = IOLoop.current()
             self.wsgiserver.start()
             # wait for stop signal
+            if self.restart:
+                self.wsgiserver.asyncio_loop.run_until_complete(
+                    self.wsgiserver.asyncio_loop.shutdown_default_executor()
+                )
             self.wsgiserver.close(True)
         finally:
             if self.unix_socket_file:

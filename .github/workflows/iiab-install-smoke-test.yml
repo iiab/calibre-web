@@ -4,8 +4,10 @@ on: [push, pull_request, workflow_dispatch]
 
 jobs:
   test-install:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
+      - name: Check out merged Calibre-Web revision
+        uses: actions/checkout@v6
       - name: Clean clone to /opt/iiab/iiab (chmod permissions preserved)
         run: |
           sudo git clone https://github.com/iiab/iiab    # in $GITHUB_WORKSPACE == /home/runner/work/calibre-web/calibre-web
@@ -15,13 +17,8 @@ jobs:
         run: |
           echo "calibreweb_install: True" > local_vars.yml    # in $GITHUB_WORKSPACE == /home/runner/work/calibre-web/calibre-web
           echo "calibreweb_enabled: True" >> local_vars.yml
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            echo "calibreweb_repo_url: $GITHUB_SERVER_URL/${{ github.event.pull_request.head.repo.owner.login }}/${{ github.event.repository.name }}" >> local_vars.yml
-            echo "calibreweb_version: $GITHUB_HEAD_REF" >> local_vars.yml
-          else # works for both push and workflow_dispatch
-            echo "calibreweb_repo_url: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> local_vars.yml
-            echo "calibreweb_version: $GITHUB_REF_NAME" >> local_vars.yml
-          fi
+          echo "calibreweb_repo_url: file://$GITHUB_WORKSPACE" >> local_vars.yml
+          echo "calibreweb_version: $GITHUB_SHA" >> local_vars.yml
           cat >> local_vars.yml << EOF
           nodocs: True
           kolibri_install: False
@@ -54,12 +51,15 @@ jobs:
         uses: browser-actions/setup-firefox@v1
       - run: firefox --version
       - name: Activate virtual environment
-        run: source bin/activate
-        working-directory: /usr/local/calibre-web-py3
+        run: |
+          sudo chown -R $USER /usr/local/calibre-web-py3
+          if [ -d /usr/local/calibre-web-py3/.venv/bin ]; then    # The venv's place in newer IIAB installs
+              echo "/usr/local/calibre-web-py3/.venv/bin" >> $GITHUB_PATH
+          else
+              echo "/usr/local/calibre-web-py3/bin" >> $GITHUB_PATH
+          fi
       - name: Install Python dependencies for testing
-        uses: py-actions/py-dependency-install@v4
-        with:
-          path: /usr/local/calibre-web-py3/integration-tests-requirements.txt
+        run: python -m pip install -r /usr/local/calibre-web-py3/integration-tests-requirements.txt
       - name: Execute Integration Tests for Firefox
         # Note that there are issues with creating the cache path for pytest, which results in the below warning.
         # PytestCacheWarning: could not create cache path /usr/local/calibre-web-py3/.pytest_cache/v/cache/nodeids: [Errno 13] Permission denied: '/usr/local/calibre-web-py3/pytest-cache-files-su2iy_u0'

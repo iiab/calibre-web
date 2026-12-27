@@ -71,7 +71,7 @@ def add_to_shelf(shelf_id, book_id):
     else:
         maxOrder = maxOrder[0]
 
-    if not calibre_db.session.query(db.Books).filter(db.Books.id == book_id).one_or_none():
+    if not calibre_db.get_filtered_book(book_id, allow_show_archived=True):
         log.error("Invalid Book Id: %s. Could not be added to shelf %s", book_id, shelf.name)
         if not xhr:
             flash(_("%(book_id)s is a invalid Book Id. Could not be added to Shelf", book_id=book_id),
@@ -209,8 +209,8 @@ def remove_from_shelf(shelf_id, book_id):
             return redirect(url_for('web.index'))
         return "Invalid shelf specified", 400
 
-    # if shelf is public and use is allowed to edit shelfs, or if shelf is private and user is owner
-    # allow editing shelfs
+    # if shelf is public and user is allowed to edit shelves, or if shelf is private and user is owner
+    # allow editing shelves
     # result   shelf public   user allowed    user owner
     #   false        1             0             x
     #   true         1             1             x
@@ -308,6 +308,9 @@ def order_shelf(shelf_id):
     shelf = ub.session.query(ub.Shelf).filter(ub.Shelf.id == shelf_id).first()
     if shelf and check_shelf_view_permissions(shelf):
         if request.method == "POST":
+            if not check_shelf_edit_permissions(shelf):
+                flash(_("Sorry you are not allowed to edit this shelf"), category="error")
+                return redirect(url_for('web.index'))
             to_save = request.form.to_dict()
             books_in_shelf = ub.session.query(ub.BookShelf).filter(ub.BookShelf.shelf == shelf_id).order_by(
                 ub.BookShelf.order.asc()).all()
@@ -334,33 +337,6 @@ def order_shelf(shelf_id):
                                      shelf=shelf, page="shelforder")
     else:
         abort(404)
-
-
-def add_to_shelf_as_guest(shelf_id, book_id):
-    shelf = ub.session.query(ub.Shelf).filter(ub.Shelf.id == shelf_id).first()
-    if shelf is None:
-        log.error("Invalid shelf specified: %s", shelf_id)
-
-    book_in_shelf = ub.session.query(ub.BookShelf).filter(ub.BookShelf.shelf == shelf_id,
-                                                          ub.BookShelf.book_id == book_id).first()
-    if book_in_shelf:
-        log.error("Book %s is already part of %s", book_id, shelf)
-
-    maxOrder = ub.session.query(func.max(ub.BookShelf.order)).filter(ub.BookShelf.shelf == shelf_id).first()
-    if maxOrder[0] is None:
-        maxOrder = 0
-    else:
-        maxOrder = maxOrder[0]
-
-    shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=maxOrder + 1))
-    shelf.last_modified = datetime.utcnow()
-    try:
-        ub.session.merge(shelf)
-        ub.session.commit()
-    except (OperationalError, InvalidRequestError) as e:
-        ub.session.rollback()
-        log.error_or_exception("Settings Database error: {}".format(e))
-        flash(_("Oops! Database Error: %(error)s.", error=e.orig), category="error")
 
 
 def check_shelf_edit_permissions(cur_shelf):
@@ -494,32 +470,28 @@ def render_show_shelf(shelf_type, shelf_id, page_no, sort_param):
     if shelf and check_shelf_view_permissions(shelf):
         if shelf_type == 1:
             if status != 'on':
+                sort_orders = {
+                    'pubnew': [db.Books.pubdate.desc()],
+                    'pubold': [db.Books.pubdate],
+                    'shelfnew': [ub.BookShelf.date_added.desc()],
+                    'shelfold': [ub.BookShelf.date_added],
+                    'abc': [db.Books.sort],
+                    'zyx': [db.Books.sort.desc()],
+                    'new': [db.Books.timestamp.desc()],
+                    'old': [db.Books.timestamp],
+                    'authaz': [db.Books.author_sort.asc(), db.Series.name, db.Books.series_index],
+                    'authza': [db.Books.author_sort.desc(), db.Series.name.desc(), db.Books.series_index.desc()],
+                }
                 if sort_param == 'stored':
                     sort_param = current_user.get_view_property("shelf", 'stored')
                 else:
                     current_user.set_view_property("shelf", 'stored', sort_param)
-                if sort_param == 'pubnew':
-                    change_shelf_order(shelf_id, [db.Books.pubdate.desc()])
-                if sort_param == 'pubold':
-                    change_shelf_order(shelf_id, [db.Books.pubdate])
-                if sort_param == 'shelfnew':
-                    change_shelf_order(shelf_id, [ub.BookShelf.date_added.desc()])
-                if sort_param == 'shelfold':
-                    change_shelf_order(shelf_id, [ub.BookShelf.date_added])
-                if sort_param == 'abc':
-                    change_shelf_order(shelf_id, [db.Books.sort])
-                if sort_param == 'zyx':
-                    change_shelf_order(shelf_id, [db.Books.sort.desc()])
-                if sort_param == 'new':
-                    change_shelf_order(shelf_id, [db.Books.timestamp.desc()])
-                if sort_param == 'old':
-                    change_shelf_order(shelf_id, [db.Books.timestamp])
-                if sort_param == 'authaz':
-                    change_shelf_order(shelf_id, [db.Books.author_sort.asc(), db.Series.name, db.Books.series_index])
-                if sort_param == 'authza':
-                    change_shelf_order(shelf_id, [db.Books.author_sort.desc(),
-                                                  db.Series.name.desc(),
-                                                  db.Books.series_index.desc()])
+                order = sort_orders.get(sort_param)
+                if order:
+                    if not check_shelf_edit_permissions(shelf):
+                        flash(_("Sorry you are not allowed to edit this shelf"), category="error")
+                        return redirect(url_for('shelf.show_shelf', shelf_id=shelf_id))
+                    change_shelf_order(shelf_id, order)
             page = "shelf.html"
             pagesize = 0
         else:

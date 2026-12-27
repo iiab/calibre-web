@@ -36,7 +36,7 @@ class FileSystem:
     def get_cache_dir(self, cache_type=None):
         if not isdir(self._cache_dir):
             try:
-                makedirs(self._cache_dir)
+                makedirs(self._cache_dir, exist_ok=True)
             except OSError:
                 self.log.info(f'Failed to create path {self._cache_dir} (Permission denied).')
                 raise
@@ -44,7 +44,7 @@ class FileSystem:
         path = join(self._cache_dir, cache_type)
         if cache_type and not isdir(path):
             try:
-                makedirs(path)
+                makedirs(path, exist_ok=True)
             except OSError:
                 self.log.info(f'Failed to create path {path} (Permission denied).')
                 raise
@@ -55,7 +55,7 @@ class FileSystem:
         path = join(self.get_cache_dir(cache_type), filename[:2])
         if not isdir(path):
             try:
-                makedirs(path)
+                makedirs(path, exist_ok=True)
             except OSError:
                 self.log.info(f'Failed to create path {path} (Permission denied).')
                 raise

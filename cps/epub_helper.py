@@ -53,16 +53,20 @@ def updateEpub(src, dest, filename, data, ):
         zf.writestr(filename, data)
 
 
+# Safe parser: disable entity resolution and network access to prevent XXE attacks
+_safe_parser = etree.XMLParser(resolve_entities=False, no_network=True)
+
+
 def get_content_opf(file_path, ns=None):
     if ns is None:
         ns = default_ns
     epubZip = zipfile.ZipFile(file_path)
     txt = epubZip.read('META-INF/container.xml')
-    tree = etree.fromstring(txt)
+    tree = etree.fromstring(txt, parser=_safe_parser)
     cf_name = tree.xpath('n:rootfiles/n:rootfile/@full-path', namespaces=ns)[0]
     cf = epubZip.read(cf_name)
 
-    return etree.fromstring(cf), cf_name
+    return etree.fromstring(cf, parser=_safe_parser), cf_name
 
 
 def create_new_metadata_backup(book,  custom_columns, export_language, translated_cover_name, lang_type=3):
@@ -110,7 +114,7 @@ def create_new_metadata_backup(book,  custom_columns, export_language, translate
     else:
         for b in book.languages:
             language = etree.SubElement(metadata, PURL + "language", nsmap=NSMAP)
-            language.text = str(b.lang_code) if lang_type == 3 else isoLanguages.get(part3=b.lang_code).part1
+            language.text = str(b.lang_code) if lang_type == 3 else isoLanguages.get_part1_or_part3(b.lang_code)
     for b in book.tags:
         subject = etree.SubElement(metadata, PURL + "subject", nsmap=NSMAP)
         subject.text = str(b.name)

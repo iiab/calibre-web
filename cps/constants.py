@@ -27,7 +27,7 @@ APP_MODE             = os.environ.get('APP_MODE', 'production')
 HOME_CONFIG = os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.HOMEDIR'))
 
 # In executables updater is not available, so variable is set to False there
-UPDATER_AVAILABLE = True
+UPDATER_AVAILABLE = False
 
 # Base dir is parent of current file, necessary if called from different folder
 BASE_DIR            = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
@@ -44,15 +44,19 @@ CACHE_DIRECTORY = os.environ.get(
     'CACHE_DIRECTORY', os.environ.get('CACHE_DIR', DEFAULT_CACHE_DIR)
 )
 
-# 2023-11-15: See scripts/lb-wrapper which uses xklb's 'lb tubeadd ...' to save
+# 2023-11-15: See scripts/lb-wrapper which uses xklb's 'lb database add video ...' to save
 # an initial metadata manifest (prior to downloading videos or media) here:
-XKLB_DB_FILE      = "/library/calibre-web/xklb-metadata.db"
+XKLB_DB_FILE      = os.environ.get("XKLB_DB_FILE", "/library/calibre-web/xklb-metadata.db")
 
 # Maximum number of videos to download, from a playlist or channel
 MAX_VIDEOS_PER_DOWNLOAD = 100
 
 # Maximum number of gigabytes to download, from a playlist or channel (not yet implemented!)
 MAX_GB_PER_DOWNLOAD = 10
+
+# scripts/lb-wrapper runs from this folder, with the lb (library) and yt-dlp
+# that requirements.txt installs beside the Python running Calibre-Web.
+LB_WRAPPER        = os.environ.get("LB_WRAPPER", os.path.join(BASE_DIR, "scripts", "lb-wrapper"))
 
 if HOME_CONFIG:
     home_dir = os.path.join(os.path.expanduser("~"), ".calibre-web")
@@ -156,9 +160,13 @@ except ValueError:
     print('Environment variable CALIBRE_PORT has invalid value (%s), faling back to default (8083)' % env_CALIBRE_PORT)
 del env_CALIBRE_PORT
 
+DEFAULT_KOBO_SYNC_LIMIT = 100
+MAX_KOBO_SYNC_LIMIT = 1000
 
 EXTENSIONS_AUDIO = {'mp3', 'ogg', 'opus', 'wav', 'flac', 'm4a', 'm4b'}
 EXTENSIONS_VIDEO = {'mp4', 'webm', 'mkv'}
+# Largest request body accepted (uploads); matches IIAB's nginx client_max_body_size
+UPLOAD_MAX_BYTES = 10000 * 1024 * 1024
 EXTENSIONS_IMAGE = {'jpg', 'jpeg', 'png', 'gif', 'svg', 'webp'}    
 EXTENSIONS_BOOK = {
     'txt', 'pdf', 'epub', 'kepub', 'mobi', 'azw', 'azw3',
@@ -192,7 +200,7 @@ BookMeta = namedtuple('BookMeta', 'file_path, extension, title, author, cover, d
                                   'series_id, languages, publisher, pubdate, identifiers')
 
 # python build process likes to have x.y.zbw -> b for beta and w a counting number
-STABLE_VERSION =  '0.6.27b'
+STABLE_VERSION =  '0.6.28'
 
 NIGHTLY_VERSION = dict()
 NIGHTLY_VERSION[0] = '$Format:%H$'

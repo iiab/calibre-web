@@ -14,7 +14,7 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from markupsafe import escape
+from markupsafe import escape, Markup
 
 from flask import Blueprint, jsonify
 from .cw_login import current_user
@@ -25,7 +25,7 @@ from babel.units import format_unit
 from . import logger
 from .render_template import render_title_template
 from .services.worker import WorkerThread, STAT_WAITING, STAT_FAIL, STAT_STARTED, STAT_FINISH_SUCCESS, STAT_ENDED, \
-    STAT_CANCELLED
+    STAT_CANCELLED, TaskMarkup
 from .usermanagement import user_login_required
 
 tasks = Blueprint('tasks', __name__)
@@ -54,7 +54,10 @@ def render_task_status(tasklist):
         if user == current_user.name or current_user.role_admin():
             ret = {}
             if task.start_time:
-                ret['starttime'] = format_datetime(task.start_time, format='short')
+                # start_time is timezone-aware UTC, and flask-babel would show it in UTC:
+                # show the server's local time instead, as before
+                ret['starttime'] = format_datetime(task.start_time.astimezone().replace(tzinfo=None),
+                                                   format='short')
                 ret['runtime'] = format_runtime(task.runtime)
 
             # localize the task status
@@ -74,7 +77,7 @@ def render_task_status(tasklist):
                 else:
                     ret['status'] = _('Unknown Status')
 
-            ret['taskMessage'] = "{}: {}".format(task.name, task.message) if task.message else task.name
+            ret['taskMessage'] = "{}: {}".format(task.name, task_text(task.message)) if task.message else task.name
             ret['progress'] = "{} %".format(int(task.progress * 100))
             ret['user'] = escape(user)  # prevent xss
 
@@ -82,11 +85,18 @@ def render_task_status(tasklist):
             ret['task_id'] = task.id
             ret['stat'] = task.stat
             ret['is_cancellable'] = task.is_cancellable
-            ret['error'] = task.error
+            ret['error'] = task_text(task.error) if task.error else task.error
 
             rendered_tasklist.append(ret)
 
     return rendered_tasklist
+
+
+# prevent xss: a task's texts are shown as text, unless the task built them as markup
+def task_text(text):
+    if isinstance(text, TaskMarkup):
+        return Markup(str(text))
+    return text if isinstance(text, Markup) else escape(str(text))
 
 
 # helper function for displaying the runtime of tasks

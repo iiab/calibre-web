@@ -1,0 +1,37 @@
+{% extends theme("layout.html") %}
+{% block body %}
+<div class="discover">
+  <h1>{{title}}</h1>
+  <form role="form" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-group">
+      <label for="title">{{_('Title')}}</label>
+      <input type="text" class="form-control" name="title" id="title" value="{{ shelf.name if shelf.name != None }}">
+    </div>
+    {% if current_user.role_edit_shelfs() %}
+      <div class="checkbox">
+        <label>
+          <input type="checkbox" name="is_public" {% if shelf.is_public == 1 %}checked{% endif %}> {{_('Share with Everyone')}}
+        </label>
+      </div>
+    {% endif %}
+    {% if kobo_sync_enabled and sync_only_selected_shelves %}
+      <div class="checkbox">
+          <label> <input type="checkbox" name="kobo_sync" {% if shelf.kobo_sync == 1 %}checked{% endif %}>
+              {{ _('Sync this shelf with Kobo device') }}
+          </label>
+      </div>
+    {% endif %}
+    <div class="shelf-actions row gx-1 gy-2 mt-4">
+      <div class="col-12 col-md-4">
+        <button type="submit" class="btn btn-primary w-100" id="submit">{{_('Save')}}</button>
+      </div>
+      {% if shelf.id != None %}
+      <div class="col-12 col-md-4">
+        <a href="{{ url_for('shelf.show_shelf', shelf_id=shelf.id) }}" class="btn btn-outline-secondary w-100">{{_('Cancel')}}</a>
+      </div>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}

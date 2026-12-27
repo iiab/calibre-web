@@ -27,6 +27,7 @@ import mimetypes
 
 from flask import Flask
 from flask.sessions import SecureCookieSessionInterface
+from flask_themes2 import Themes
 from .MyLoginManager import MyLoginManager
 from flask_principal import Principal
 
@@ -36,7 +37,9 @@ from .reverseproxy import ReverseProxied
 from .server import WebServer
 from .dep_check import dependency_check
 from .updater import Updater
+from .multipart_stream import PreparsedFormRequest
 from . import config_sql
+from . import constants
 from . import cache_buster
 from . import ub, db
 
@@ -84,6 +87,8 @@ mimetypes.add_type('text/rtf', '.rtf')
 log = logger.create()
 
 app = Flask(__name__)
+app.request_class = PreparsedFormRequest
+app.jinja_env.globals["upload_max_mb"] = constants.UPLOAD_MAX_BYTES // (1024 * 1024)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
@@ -109,6 +114,7 @@ calibre_db = db.CalibreDB(app)
 web_server = WebServer()
 
 updater_thread = Updater()
+themes_extension = Themes()
 
 if limiter_present:
     limiter = Limiter(key_func=True, headers_enabled=True, in_memory_fallback_enabled=True, default_limits=[],
@@ -123,11 +129,20 @@ class ScriptNameSessionInterface(SecureCookieSessionInterface):
 
 
 def create_app():
+    @app.teardown_appcontext
+    def remove_db_session(_exception=None):
+        if ub.session:
+            ub.session.remove()
+        from . import gdriveutils
+        gdriveutils.session.remove()
+
     app.session_interface = ScriptNameSessionInterface()
     if csrf:
         csrf.init_app(app)
 
     cli_param.init()
+    from . import gdriveutils
+    gdriveutils.init_gdrive_database()
 
     ub.init_db(cli_param.settings_path)
     # pylint: disable=no-member
@@ -179,6 +194,8 @@ def create_app():
                          res['target'],
                          res['found']))
     app.wsgi_app = ReverseProxied(app.wsgi_app)
+    if not hasattr(app, "theme_manager"):
+        themes_extension.init_themes(app)
 
     if os.environ.get('FLASK_DEBUG'):
         cache_buster.init_cache_busting(app)
@@ -223,5 +240,3 @@ def create_app():
     register_startup_tasks()
 
     return app
-
-

@@ -20,7 +20,6 @@ import os
 import re
 import glob
 from shutil import copyfile, copyfileobj
-from markupsafe import escape
 from time import time
 from uuid import uuid4
 
@@ -35,6 +34,8 @@ from flask_babel import gettext as _
 from cps.kobo_sync_status import remove_synced_book
 from cps.ub import init_db_thread
 from cps.file_helper import get_temp_dir
+from cps.binary_helper import resolve_binary_path, SUPPORTED_KEPUBIFY_BINARIES
+from cps.embed_helper import run_calibredb
 
 from cps.tasks.mail import TaskEmail
 from cps import gdriveutils, helper
@@ -109,7 +110,8 @@ class TaskConvert(CalibreTask):
                 # if we're sending to E-Reader after converting, create a one-off task and run it immediately
                 # todo: figure out how to incorporate this into the progress
                 try:
-                    EmailText = N_(u"%(book)s send to E-Reader", book=escape(self.title))
+                    # The Tasks table shows it as text, translated when it is shown
+                    EmailText = N_(u"%(book)s send to E-Reader", book=self.title)
                     for email in self.ereader_mail.split(','):
                         email = strip_whitespaces(email)
                         worker_thread.add(self.user, TaskEmail(self.settings['subject'],
@@ -167,10 +169,12 @@ class TaskConvert(CalibreTask):
                          book_id,
                          format_new_ext)
 
-            if config.config_kepubifypath and format_old_ext == '.epub' and format_new_ext == '.kepub':
+            kepubify_binary = resolve_binary_path(config.config_kepubifypath, SUPPORTED_KEPUBIFY_BINARIES)
+            if kepubify_binary and format_old_ext == '.epub' and format_new_ext == '.kepub':
                 check, error_message = self._convert_kepubify(file_path,
                                                               format_old_ext,
-                                                              format_new_ext)
+                                                              format_new_ext,
+                                                              kepubify_binary)
             else:
                 # check if calibre converter-executable is existing
                 if not os.path.exists(config.config_converterpath):
@@ -218,42 +222,56 @@ class TaskConvert(CalibreTask):
         self._handleError(error_message)
         return
 
-    def _convert_kepubify(self, file_path, format_old_ext, format_new_ext):
+    def _convert_kepubify(self, file_path, format_old_ext, format_new_ext, kepubify_binary):
+        exported_file = None
         if config.config_embed_metadata and config.config_binariesdir:
             tmp_dir, temp_file_name = helper.do_calibre_export(self.book_id, format_old_ext[1:])
+            if tmp_dir is None:
+                log.error('Metadata export failed during kepub conversion: %s', temp_file_name)
+                return 1, N_('Metadata export failed: %(error)s', error=temp_file_name)
             filename = os.path.join(tmp_dir, temp_file_name + format_old_ext)
+            exported_file = filename
             temp_file_path = tmp_dir
         else:
             filename = file_path + format_old_ext
             temp_file_path = os.path.dirname(file_path)
         quotes = [1, 3]
-        command = [config.config_kepubifypath, filename, '-o', temp_file_path, '-i']
+        command = [kepubify_binary, filename, '-o', temp_file_path, '-i']
         try:
-            p = process_open(command, quotes)
-        except OSError as e:
-            return 1, N_("Kepubify-converter failed: %(error)s", error=e)
-        self.progress = 0.01
-        while True:
-            nextline = p.stdout.readlines()
-            nextline = [x.strip('\n') for x in nextline if x != '\n']
-            for line in nextline:
-                log.debug(line)
-            if p.poll() is not None:
-                break
+            try:
+                p = process_open(command, quotes)
+            except OSError as e:
+                return 1, N_("Kepubify-converter failed: %(error)s", error=e)
+            self.progress = 0.01
+            while True:
+                nextline = p.stdout.readlines()
+                nextline = [x.strip('\n') for x in nextline if x != '\n']
+                for line in nextline:
+                    log.debug(line)
+                if p.poll() is not None:
+                    break
 
-        # process returncode
-        check = p.returncode
+            # process returncode
+            check = p.returncode
 
-        # move file
-        if check == 0:
-            converted_file = glob.glob(glob.escape(os.path.splitext(filename)[0]) + "*.kepub.epub")
-            if len(converted_file) == 1:
-                copyfile(converted_file[0], (file_path + format_new_ext))
-                os.unlink(converted_file[0])
-            else:
-                return 1, N_("Converted file not found or more than one file in folder %(folder)s",
-                             folder=os.path.dirname(file_path))
-        return check, None
+            # move file
+            if check == 0:
+                converted_file = glob.glob(glob.escape(os.path.splitext(filename)[0]) + "*.kepub.epub")
+                if len(converted_file) == 1:
+                    copyfile(converted_file[0], (file_path + format_new_ext))
+                    os.unlink(converted_file[0])
+                else:
+                    return 1, N_("Converted file not found or more than one file in folder %(folder)s",
+                                 folder=os.path.dirname(file_path))
+            return check, None
+        finally:
+            if exported_file:
+                try:
+                    os.unlink(exported_file)
+                except FileNotFoundError:
+                    pass
+                except OSError as ex:
+                    log.warning("Failed to remove temporary conversion input %s: %s", exported_file, ex)
 
     def _convert_calibre(self, file_path, format_old_ext, format_new_ext, has_cover):
         path_tmp_opf = None
@@ -272,19 +290,14 @@ class TaskConvert(CalibreTask):
 
                 opf_command = [calibredb_binarypath, 'show_metadata', '--as-opf', str(self.book_id),
                                '--with-library', library_path]
-                p = process_open(opf_command, quotes, my_env, newlines=False)
-                lines = list()
-                while p.poll() is None:
-                    lines.append(p.stdout.readline())
-                check = p.returncode
-                calibre_traceback = p.stderr.readlines()
+                check, opf_content, calibre_traceback = run_calibredb(opf_command, quotes, my_env, newlines=False)
                 if check == 0:
                     path_tmp_opf = os.path.join(tmp_dir, "metadata_" + str(uuid4()) + ".opf")
                     with open(path_tmp_opf, 'wb') as fd:
-                        fd.write(b''.join(lines))
+                        fd.write(opf_content)
                 else:
                     error_message = ""
-                    for ele in calibre_traceback:
+                    for ele in calibre_traceback.splitlines():
                         ele = ele.decode('utf-8', errors="ignore").strip('\n')
                         log.debug(ele)
                         if not ele.startswith('Traceback') and not ele.startswith('  File'):

@@ -20,12 +20,40 @@
 
 var selections = [];
 var reload = false;
+var ratingEditableFields = [];
+
+function syncTomSelects() {
+    if (typeof TomSelect === "undefined") {
+        return;
+    }
+    $("select.multi_selector").each(function () {
+        if (!this.tomselect) {
+            new TomSelect(this, {
+                persist: false,
+                maxItems: null,
+                plugins: ['remove_button'],
+                closeAfterSelect: false,
+                create: false
+            });
+        } else {
+            this.tomselect.sync();
+        }
+    });
+}
+
+function clearTomSelects() {
+    if (typeof TomSelect === "undefined") {
+        return;
+    }
+    $("select.multi_selector").each(function () {
+        if (this.tomselect) {
+            this.tomselect.clear();
+        }
+    });
+}
 
 $(function() {
     $('#tasktable').bootstrapTable({
-        formatNoMatches: function () {
-            return '';
-        },
         striped: true
     });
     if ($('#tasktable').length) {
@@ -61,7 +89,7 @@ $(function() {
     });
 
     $("#books-table").on("check.bs.table check-all.bs.table uncheck.bs.table uncheck-all.bs.table",
-        function (e, rowsAfter, rowsBefore) {
+        function (e, rowsAfter, __) {
             var rows = rowsAfter;
 
             if (e.type === "uncheck-all") {
@@ -201,7 +229,17 @@ $(function() {
         }
     });
 
+    $(".remove-metadata").change(function() {
+        $("#" + $(this).data("field") + "_input").prop("disabled", this.checked);
+        if ($(this).data("field") === "rating") {
+            setBulkRatingEditable(!this.checked);
+        }
+    });
+
     $("#edit_selected_confirm").click(function(event) {
+        let removeFields = $(".remove-metadata:checked").map(function() {
+            return $(this).data("field");
+        }).get();
         $.ajax({
             method:"post",
             contentType: "application/json; charset=utf-8",
@@ -213,10 +251,12 @@ $(function() {
                 "title_sort": $("#title_sort_input").val(),
                 "author_sort": $("#author_sort_input").val(),
                 "authors": $("#authors_input").val(),
-                "categories": $("#categories_input").val(),
-                "series": $("#series_input").val(),
-                "languages": $("#languages_input").val(),
-                "publishers": $("#publishers_input").val(),
+                "categories": removeFields.includes("categories") ? "" : $("#categories_input").val(),
+                "series": removeFields.includes("series") ? "" : $("#series_input").val(),
+                "languages": removeFields.includes("languages") ? "" : $("#languages_input").val(),
+                "publishers": removeFields.includes("publishers") ? "" : $("#publishers_input").val(),
+                "rating": $("#rating_input").val(),
+                "remove_fields": removeFields,
                 "comments": $("#comments_input").val().toString(),
                 "checkA": $('#autoupdate_authorsort').prop('checked'),
                 "checkT": $('#autoupdate_titlesort').prop('checked')
@@ -234,7 +274,14 @@ $(function() {
                 $("#series_input").val("");
                 $("#languages_input").val("");
                 $("#publishers_input").val("");
+                var ratingInput = $("#rating_input");
+                ratingInput.val("");
+                if (ratingInput.data("rating")) {
+                    ratingInput.data("rating").clear();
+                }
+                $("#rating_remove").prop("checked", false).trigger("change");
                 $("#comments_input").val("");
+                $(".remove-metadata").prop("checked", false).trigger("change");
 
                 $("#flash_success").remove();
                 $("#flash_danger").remove();
@@ -253,6 +300,9 @@ $(function() {
                 }
                 $(".table.table-striped").bootstrapTable("refresh");
                 // handleListServerResponse(data);
+            },
+            error: function(data) {
+                handleListServerResponse([{type: "danger", message: data.responseText}]);
             }
         });
     });
@@ -452,13 +502,17 @@ $(function() {
     });
 
     var column = [];
+    ratingEditableFields = [];
     $("#books-table > thead > tr > th").each(function() {
         var element = {};
+        if ($(this).attr("data-rating-editable") === "true") {
+            ratingEditableFields.push($(this).attr("data-field"));
+        }
         if ($(this).attr("data-edit")) {
             element = {
                 editable: {
                     mode: "inline",
-                    emptytext: "<span class='glyphicon glyphicon-plus'></span>",
+                    emptytext: "<span class='bi bi-plus-lg'></span>",
                     ajaxOptions: {
                         contentType: "application/json; charset=utf-8",
                         dataType: "json",
@@ -475,9 +529,14 @@ $(function() {
                     }
                 }
             };
-            if ($(this).attr("data-editable-type") == "wysihtml5") {
+            if ($(this).attr("data-editable-type") === "wysihtml5") {
                 //if (this.id == "comments") {
                 element.editable.display = shorten_html;
+            }
+            if ($(this).attr("data-rating-editable") === "true") {
+                element.editable.display = function (value) {
+                    $(this).html(ratingFormatter(value));
+                };
             }
             var validateText = $(this).attr("data-edit-validate");
             if (validateText) {
@@ -491,6 +550,11 @@ $(function() {
     // $.fn.editable.defaults.display = comment_display;
 
     $("#books-table").bootstrapTable({
+        iconsPrefix: "bi",
+        icons: {
+            search: "bi-search",
+            columns: "bi-layout-three-columns"
+        },
         sidePagination: "server",
         pageList: "[10, 25, 50, 100]",
         queryParams: queryParams,
@@ -509,11 +573,16 @@ $(function() {
         maintainMetaData: true,
         responseHandler: responseHandler,
         columns: column,
-        formatNoMatches: function () {
-            return "";
-        },
         // eslint-disable-next-line no-unused-vars
         onEditableSave: function (field, row, oldvalue, $el) {
+            if (field === "ratings" || field.startsWith("custom_column_")) {
+                $("#books-table").bootstrapTable("updateCellByUniqueId", {
+                    id: row.id,
+                    field: field,
+                    value: row[field]
+                });
+                renderEditableRatingCells();
+            }
             if ($.inArray(field, [ "title", "sort" ]) !== -1 && $('#autoupdate_titlesort').prop('checked')
                 || $.inArray(field, [ "authors", "author_sort" ]) !== -1 && $('#autoupdate_authorsort').prop('checked')) {
                 $.ajax({
@@ -532,6 +601,7 @@ $(function() {
             }
         },
         onPostBody () {
+            renderEditableRatingCells();
             // Remove all checkboxes from Headers for showing the texts in the column selector
             $('.columns [data-field]').each(function(){
                 var elText = $(this).next().text();
@@ -616,6 +686,7 @@ $(function() {
             $("input:radio.check_head:checked").each(function () {
                 $(this).prop('checked', false);
             });
+            renderEditableRatingCells();
         }
     });
 
@@ -635,9 +706,6 @@ $(function() {
     });
 
     $("#domain-allow-table").bootstrapTable({
-        formatNoMatches: function () {
-            return "";
-        },
         striped: false
     });
     $("#domain_deny_submit").click(function(event) {
@@ -655,9 +723,6 @@ $(function() {
         });
     });
     $("#domain-deny-table").bootstrapTable({
-        formatNoMatches: function () {
-            return "";
-        },
         striped: false
     });
 
@@ -697,7 +762,47 @@ $(function() {
         }
     });
 
-    $("#restrictModal").on("hidden.bs.modal", function (e) {
+    function setupRestrictionSelect(type, userId) {
+        $.ajax({
+            method: "get",
+            url: getPath() + "/ajax/restrictionelements/" + type + "/" + userId,
+            async: true,
+            timeout: 900,
+            success: function (data) {
+                var select = $("#add_element");
+                var options = $.map(data, function (item) {
+                    return {value: item.id, text: item.text};
+                });
+
+                if (typeof TomSelect !== "undefined") {
+                    if (select[0].tomselect) {
+                        select[0].tomselect.clear(true);
+                        select[0].tomselect.clearOptions();
+                        select[0].tomselect.addOptions(options);
+                        select[0].tomselect.refreshOptions(false);
+                        return;
+                    }
+
+                    new TomSelect(select[0], {
+                        maxItems: null,
+                        persist: false,
+                        create: false,
+                        plugins: ["remove_button"],
+                        closeAfterSelect: false,
+                        options: options
+                    });
+                    return;
+                }
+
+                select.empty();
+                $.each(data, function (_index, item) {
+                    select.append($("<option>").val(item.id).text(item.text));
+                });
+            }
+        });
+    }
+
+    $("#restrictModal").on("hidden.bs.modal", function () {
         // Destroy table and remove hooks for buttons
         $("#restrict-elements-table").unbind();
         $("#restrict-elements-table").bootstrapTable("destroy");
@@ -706,7 +811,16 @@ $(function() {
         $("#h2").addClass("hidden");
         $("#h3").addClass("hidden");
         $("#h4").addClass("hidden");
-        $("#add_element").val("");
+        $("#submit_allow").removeClass("hidden");
+        $("#submit_restrict").removeClass("hidden");
+        if ($("#add_element")[0].tomselect) {
+            $("#add_element")[0].tomselect.clear(true);
+            $("#add_element")[0].tomselect.clearOptions();
+            $("#add_element")[0].tomselect.destroy();
+        } else {
+            $("#add_element").val([]);
+            $("#add_element").empty();
+        }
     });
 
     function startTable(target, userId) {
@@ -755,9 +869,6 @@ $(function() {
         }
 
         $("#restrict-elements-table").bootstrapTable({
-            formatNoMatches: function () {
-                return "";
-            },
             url: getPath() + "/ajax/listrestriction/" + type + "/" + userId,
             rowStyle: function(row) {
                 if (row.id.charAt(0) === "a") {
@@ -802,13 +913,23 @@ $(function() {
                 data: row
             });
         });
+        setupRestrictionSelect(type, userId);
         $("[id^=submit_]").click(function() {
+            var selected = $("#add_element").val() || [];
+            if (!selected.length) {
+                return;
+            }
             $(this)[0].blur();
             $.ajax({
                 url: getPath() + "/ajax/addrestriction/" + type + "/" + userId,
                 type: "Post",
-                data: $(this).closest("form").serialize() + "&" + $(this)[0].name + "=",
+                data: $.param({"add_element[]": selected}, true) + "&" + $(this)[0].name + "=",
                 success: function () {
+                    if ($("#add_element")[0].tomselect) {
+                        $("#add_element")[0].tomselect.clear();
+                    } else {
+                        $("#add_element").val([]);
+                    }
                     $.ajax ({
                         method:"get",
                         url: getPath() + "/ajax/listrestriction/" + type + "/" + userId,
@@ -820,14 +941,13 @@ $(function() {
                     });
                 }
             });
-            return;
         });
     }
 
     $("#restrictModal").on("show.bs.modal", function(e) {
          var target = $(e.relatedTarget).attr('id');
          var dataId;
-         $(e.relatedTarget).one('focus', function(e){$(this).blur();});
+         $(e.relatedTarget).one('focus', function(){$(this).blur();});
          if ($(e.relatedTarget).hasClass("button_head")) {
              dataId = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
          } else {
@@ -844,7 +964,7 @@ $(function() {
             element = {
                 editable: {
                     mode: "inline",
-                    emptytext: "<span class='glyphicon glyphicon-plus'></span>",
+                    emptytext: "<span class='bi bi-plus-lg'></span>",
                     error: function(response) {
                         return response.responseText;
                     }
@@ -861,6 +981,11 @@ $(function() {
     });
 
     $("#user-table").bootstrapTable({
+        iconsPrefix: "bi",
+        icons: {
+            search: "bi-search",
+            columns: "bi-layout-three-columns"
+        },
         sidePagination: "server",
         queryParams: queryParams,
         pagination: true,
@@ -878,9 +1003,6 @@ $(function() {
         maintainMetaData: true,
         responseHandler: responseHandler,
         columns: user_column,
-        formatNoMatches: function () {
-            return "";
-        },
         onPostBody () {
             // Remove all checkboxes from Headers for showing the texts in the column selector
             $('.columns [data-field]').each(function(){
@@ -922,7 +1044,7 @@ $(function() {
     });
 
     $("#user-table").on("check.bs.table check-all.bs.table uncheck.bs.table uncheck-all.bs.table",
-    function (e, rowsAfter, rowsBefore) {
+    function (e, rowsAfter, __) {
         var rows = rowsAfter;
 
         if (e.type === "uncheck-all") {
@@ -949,9 +1071,10 @@ function handle_header_buttons () {
         $(".button_head").addClass("disabled");
         $(".multi_head").attr("aria-disabled", true);
         $(".multi_head").addClass("hidden");
-        $(".multi_selector").attr("aria-disabled", true);
-        $(".multi_selector").attr("disabled", true);
+        $("select.multi_selector").attr("aria-disabled", true);
+        $("select.multi_selector").attr("disabled", true);
         $(".header_select").attr("disabled", true);
+        syncTomSelects();
     } else {
         $(".mass_selection").removeClass("disabled");
         $(".mass_selection").attr("aria-disabled", false);
@@ -961,12 +1084,10 @@ function handle_header_buttons () {
         $(".button_head").removeClass("disabled");
         $(".multi_head").attr("aria-disabled", false);
         $(".multi_head").removeClass("hidden");
-        $(".multi_selector").attr("aria-disabled", false);
-        $(".multi_selector").removeAttr("disabled");
+        $("select.multi_selector").attr("aria-disabled", false);
+        $("select.multi_selector").removeAttr("disabled");
         $(".header_select").removeAttr("disabled");
-        if (typeof $.fn.selectpicker === "function") {
-            $('.multi_selector').selectpicker('refresh');
-        }
+        syncTomSelects();
     }
 }
 
@@ -975,7 +1096,7 @@ function TableActions (value, row) {
     return [
         "<a class=\"danger remove\"  data-value=\"" + row.id
         + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</a>"
     ].join("");
 }
@@ -984,7 +1105,7 @@ function TableActions (value, row) {
 function RestrictionActions (value, row) {
     return [
         "<div class=\"danger remove\" data-restriction-id=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -992,8 +1113,8 @@ function RestrictionActions (value, row) {
 /* Function for deleting books */
 function EbookActions (value, row) {
     return [
-        "<div class=\"book-remove\" data-toggle=\"modal\" data-target=\"#deleteModal\" data-ajax=\"1\" data-delete-id=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<div class=\"book-remove\" data-bs-toggle=\"modal\" data-bs-target=\"#deleteModal\" data-ajax=\"1\" data-delete-id=\"" + row.id + "\" title=\"Remove\">",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -1002,7 +1123,7 @@ function EbookActions (value, row) {
 function UserActions (value, row) {
     return [
         "<div class=\"user-remove\" data-value=\"delete\" onclick=\"deleteUser(this, '" + row.id + "')\" data-pk=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
+        "<i class=\"bi bi-trash3\"></i>",
         "</div>"
     ].join("");
 }
@@ -1012,8 +1133,8 @@ function TaskActions (value, row) {
     var cancellableStats = [0, 2];
     if (row.task_id && row.is_cancellable && cancellableStats.includes(row.stat)) {
         return [
-            "<div class=\"danger task-cancel\" data-toggle=\"modal\" data-target=\"#cancelTaskModal\" data-task-id=\"" + row.task_id + "\" title=\"Cancel\">",
-            "<i class=\"glyphicon glyphicon-ban-circle\"></i>",
+            "<div class=\"danger task-cancel\" data-bs-toggle=\"modal\" data-bs-target=\"#cancelTaskModal\" data-task-id=\"" + row.task_id + "\" title=\"Cancel\">",
+            "<i class=\"bi bi-x-circle\"></i>",
             "</div>"
         ].join("");
     }
@@ -1053,14 +1174,88 @@ function singlecheckboxFormatter(value, row){
         return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" onchange="checkboxChange(this, ' + row.id + ', \'' + this.name + '\', 0)">';
 }
 
-function ratingFormatter(value, row) {
-    if (value == 0) {
+function ratingFormatter(value, __) {
+    var rating = normalizeRatingValue(value);
+    if (rating <= 0) {
         return "";
     }
-    return (value/2);
+    return renderRatingStars(rating);
 }
 
-function seriesIndexFormatter(value, row) {
+function normalizeRatingValue(value) {
+    var rating = Number(value);
+    if (!Number.isFinite(rating)) {
+        return 0;
+    }
+    if (rating > 5) {
+        rating = rating / 2;
+    }
+    if (rating < 0) {
+        return 0;
+    }
+    return Math.min(rating, 5);
+}
+
+function renderRatingStars(rating) {
+    var fullStars = Math.floor(rating);
+    var hasHalf = (rating - fullStars) >= 0.5;
+    var emptyStars = 5 - fullStars - (hasHalf ? 1 : 0);
+    var stars = '<span class="rating small">';
+    for (var i = 0; i < fullStars; i++) {
+        stars += '<i class="bi bi-star-fill good"></i>';
+    }
+    if (hasHalf) {
+        stars += '<i class="bi bi-star-half good"></i>';
+    }
+    for (var j = 0; j < emptyStars; j++) {
+        stars += '<i class="bi bi-star"></i>';
+    }
+    stars += '</span>';
+    return stars;
+}
+
+function getRatingFieldNames() {
+    return ratingEditableFields;
+}
+
+function renderEditableRatingCells() {
+    var ratingFields = getRatingFieldNames();
+    ratingFields.forEach(function (field) {
+        $("#books-table a[data-name='" + field + "']").each(function () {
+            var rawValue = $(this).attr("data-value");
+            if (rawValue === undefined || rawValue === null || rawValue === "") {
+                rawValue = $(this).text();
+            }
+            var rating = normalizeRatingValue(rawValue);
+            if (rating <= 0) {
+                if ($(this).hasClass("editable-empty")) {
+                    $(this).html("<span class='bi bi-plus-lg'></span>");
+                }
+                $(this).attr("data-value", "");
+                return;
+            }
+            $(this).attr("data-value", rating);
+            $(this).html(renderRatingStars(rating));
+        });
+    });
+}
+
+function setBulkRatingEditable(enabled) {
+    var ratingInput = $("#rating_input");
+    var ratingWidget = ratingInput.prev(".rating-input");
+
+    if (!enabled) {
+        ratingInput.val("");
+        if (ratingInput.data("rating")) {
+            ratingInput.data("rating").clear();
+        }
+    }
+
+    ratingWidget.css("pointer-events", enabled ? "" : "none");
+    ratingWidget.css("opacity", enabled ? "" : "0.5");
+}
+
+function seriesIndexFormatter(value, __) {
     if (!value) {
         return value;
     }
@@ -1085,8 +1280,8 @@ function loadSuccess() {
     $(".header_select").each(function() {
         $(this).prop("selectedIndex", 0);
     });
-    $('.multi_selector').selectpicker('deselectAll');
-    $('.multi_selector').selectpicker('refresh');
+    clearTomSelects();
+    syncTomSelects();
     $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").editable("disable");
     $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").hide();
     $("input[data-name='admin_role'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
@@ -1119,7 +1314,7 @@ function move_header_elements() {
             item.addClass("myselect");
         }
     });
-    $(".multi_selector").selectpicker();
+    syncTomSelects();
     if ($(".multi_head").length) {
         if (!$._data($(".multi_head").get(0), "events")) {
             // Functions have to be here, otherwise the callbacks are not fired if visible columns are changed
@@ -1241,7 +1436,7 @@ function BookCheckboxChange(checkbox, bookId, field) {
 }
 
 function selectHeader(element, field) {
-    if (element.value !== "None") {
+    if (element.value && element.value.toLowerCase() !== "none") {
         confirmDialog(element.id, "GeneralChangeModal", 0, function () {
             var result = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
             $.ajax({
@@ -1338,7 +1533,7 @@ function storeLocation() {
     window.sessionStorage.setItem("back", window.location.pathname);
 }
 
-function user_handle (userId) {
+/*function user_handle (userId) {
     $.ajax({
         method:"post",
         contentType: "application/json; charset=utf-8",
@@ -1347,9 +1542,9 @@ function user_handle (userId) {
         url: getPath() + "/ajax/deleteuser",
     });
     $("#user-table").bootstrapTable("refresh");
-}
+}*/
 
-function shorten_html(value, response) {
+function shorten_html(value, __) {
     if(value) {
         $(this).html("[...]");
     }
