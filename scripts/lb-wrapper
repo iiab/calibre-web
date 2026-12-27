@@ -45,9 +45,11 @@ OUTTMPL="${TMP_DOWNLOADS_DIR}/%(extractor_key,extractor)s/%(uploader,uploader_id
 #   +hasaud      a picture alone before one that holds a sound, which may be a
 #                dubbed one. The sound is then chosen by lang too
 #   acodec:aac   AAC before the other sound codecs
-# Formats that say how high their picture is are asked for first, even when all
-# of them are larger than N. Where a site gives no size, yt-dlp counts 0, and
-# res:N would take a sound or subtitle file before a picture larger than N.
+# The kinds of file Calibre-Web takes (EXTENSIONS_VIDEO in cps/constants.py) are
+# asked for first: the Internet Archive often has a small Ogg file, which it
+# refuses, beside a larger MP4. Among them, formats that say how high their
+# picture is come first, even when all of them are larger than N. Where a site
+# gives no size, yt-dlp counts 0, and res:N would take that one instead.
 # Picture and sound that come apart are merged into MP4.
 DEFAULT_VIDEO_RESOLUTION=480
 VIDEO_RESOLUTION="${VIDEO_RESOLUTION:-${DEFAULT_VIDEO_RESOLUTION}}"
@@ -56,10 +58,13 @@ if [[ ! ${VIDEO_RESOLUTION} =~ ^[123456789][0123456789]*$ ]]; then
     log "Error" "VIDEO_RESOLUTION must be a number such as 480, not '${VIDEO_RESOLUTION}'. Using ${DEFAULT_VIDEO_RESOLUTION}."
     VIDEO_RESOLUTION=${DEFAULT_VIDEO_RESOLUTION}
 fi
-FORMAT_OPTIONS=("--format=bv*[height>0]+ba/b[height>0]/bv*+ba/b" "--format-sort=lang,res:${VIDEO_RESOLUTION},vcodec:h264,+hasaud,acodec:aac" --merge-output-format=mp4)
+VIDEO_KINDS="[ext~='^(mp4|webm|mkv)$']"
+FORMATS="bv*[height>0]${VIDEO_KINDS}+ba/b[height>0]${VIDEO_KINDS}/bv*${VIDEO_KINDS}+ba/b${VIDEO_KINDS}/bv*+ba/b"
+FORMAT_OPTIONS=("--format=${FORMATS}" "--format-sort=lang,res:${VIDEO_RESOLUTION},vcodec:h264,+hasaud,acodec:aac" --merge-output-format=mp4)
 # The last try of a download asks for a format that holds picture and sound
 # together, chosen in the same order. Its sound is the one the site put in it.
-COMBINED_FORMAT_OPTIONS=("--format=b[height>0]/b")
+# A site that has none is asked for the same formats again.
+COMBINED_FORMAT_OPTIONS=("--format=b[height>0]${VIDEO_KINDS}/b${VIDEO_KINDS}/${FORMATS}")
 # xklb is made to go through a whole list again and again. It leaves a video
 # alone once its count of tries reaches --download-retries, 2 by default, and
 # for --retry-delay, 14 days by default, after a failed try. Here each run is
@@ -159,41 +164,75 @@ else
 fi
 
 # The requested video, by its row in xklb's database:
+#   video read   its id on its site, its title and its date, as they stand before
+#                the first try. A failed try overwrites the id
+#   video adopt  when YouTube refuses a video, xklb asks three web archives for a
+#                copy. It records the copy under the archive's address and removes
+#                the requested row. This gives the copy that row's address, title
+#                and date, and prints the archive's address
 #   video state  "downloaded" with its file on disk, "pending" while it has not
 #                come, else nothing
-#   video tidy   once it came after a failed try, removes from its folder the
-#                files with its id written from the first try on and before the
-#                last one, except those named like it, and the failed try's
-#                error from its row. The time a file was written is its change
-#                time, since yt-dlp and FFmpeg may set an earlier modification
-#                time. A backup may move it, so the id is asked for too
+#   video tidy   removes the files with its id that failed tries wrote, and, once
+#                it came, their error from its row. The time a file was written is
+#                its change time, since yt-dlp and FFmpeg may set an earlier
+#                modification time. A backup may move it, so the id is asked for
+#                too, and a finished video always stays
 video() {
-    python3 - "$1" "${XKLB_DB_FILE}" "${URL_OR_SEARCH_TERM}" "${STARTED}" "${LAST_TRY}" <<'PYTHON'
+    python3 - "$1" "${XKLB_DB_FILE}" "${URL_OR_SEARCH_TERM}" "${KNOWN}" "${TMP_DOWNLOADS_DIR}" "${STARTED}" "${LAST_TRY}" <<'PYTHON'
+import json
 import os
 import sqlite3
 import sys
 
-action, database, url, started, last_try = sys.argv[1:]
-con = sqlite3.connect(database)
-paths = [path for path, in con.execute("SELECT path FROM media WHERE webpath = ?", (url,))]
-videos = [path for path in paths if os.path.isfile(path)]
+ARCHIVES = ("https://web.archive.org/", "https://ghostarchive.org/", "https://preservetube.com/")
+THUMBNAILS = (".webp", ".jpg", ".jpeg", ".png")
 
-if action == "state":
+action, database, url, known, downloads, started, last_try = sys.argv[1:]
+known = json.loads(known or "{}")
+con = sqlite3.connect(database)
+con.row_factory = sqlite3.Row
+rows = con.execute("SELECT * FROM media WHERE webpath = ?", (url,)).fetchall()
+videos = [row["path"] for row in rows if os.path.isfile(row["path"])]
+
+if action == "read":
+    for row in rows[:1]:
+        print(json.dumps({name: row[name] for name in ("extractor_id", "title", "time_uploaded") if name in row.keys()}))
+elif action == "adopt" and not rows:
+    details = {name: known[name] for name in ("title", "time_uploaded") if known.get(name)} | {"webpath": url}
+    for path, address in con.execute("SELECT path, webpath FROM media WHERE webpath LIKE 'http%'").fetchall():
+        # An archive's address ends with the video's id on YouTube, 11 characters
+        if address.startswith(ARCHIVES) and address[-11:] in url and os.path.isfile(path):
+            con.execute(f"UPDATE media SET {', '.join(name + ' = ?' for name in details)} WHERE path = ?", (*details.values(), path))
+            con.commit()
+            print(address)
+            break
+elif action == "state":
     if videos:
         print("downloaded")
-    elif any(path.startswith("http") for path in paths):
+    elif any(row["path"].startswith("http") for row in rows):
         print("pending")
-elif videos:
-    con.execute("UPDATE media SET error = NULL WHERE webpath = ?", (url,))
-    con.commit()
-    folder, video = os.path.split(videos[0])
-    stem = os.path.splitext(video)[0]
-    # _[id] at the end of the name, or all of a name without it
-    mark = "".join(stem.rpartition("_[")[1:])
-    for name in os.listdir(folder):
-        file = os.path.join(folder, name)
-        if mark in name and os.path.splitext(name)[0] != stem and os.path.isfile(file):
-            if float(started) <= os.path.getctime(file) < float(last_try):
+elif action == "tidy":
+    folder = stem = ""
+    marks = [f"_[{known['extractor_id']}]"] if known.get("extractor_id") else []
+    if videos:
+        # xklb adds this column the first time a download fails
+        if "error" in rows[0].keys():
+            con.execute("UPDATE media SET error = NULL WHERE webpath = ?", (url,))
+            con.commit()
+        folder, video = os.path.split(videos[0])
+        stem = os.path.splitext(video)[0]
+        # _[id] at the end of the name, or all of a name without it
+        marks.append("".join(stem.rpartition("_[")[1:]))
+    for place, _, names in os.walk(os.path.realpath(downloads)):
+        for name in names:
+            file = os.path.join(place, name)
+            start, extension = os.path.splitext(name)
+            finished = start.endswith(tuple(marks)) and extension not in THUMBNAILS
+            if start == stem or finished or not any(mark + "." in name for mark in marks) or not os.path.isfile(file):
+                continue
+            written = os.path.getctime(file)
+            # The last try wrote the video's own files in its folder
+            if float(started) <= written and (place != folder or written < float(last_try)):
                 os.remove(file)
 PYTHON
 }
@@ -223,6 +262,11 @@ run_xklb() {
 run_download() {
     run_xklb "${xklb_full_cmd[@]}" "$@" "${YT_DLP_EXTRA_OPTIONS[@]}"
     rc=$?
+    local archive
+    archive=$(video adopt)
+    if [[ -n ${archive} ]]; then
+        log "Info" "YouTube did not give the video. Its copy at ${archive} was taken."
+    fi
 }
 
 # xklb ends with code 0 even when the video did not come. When this run wrote
@@ -243,15 +287,17 @@ try_again() {
 }
 
 if [[ $XKLB_INTERNAL_CMD == "dl" ]]; then
+    KNOWN=$(video read)
     STARTED=$(date +%s.%N)
+    LAST_TRY=${STARTED}
     run_download
     if stopped_midway; then
         try_again
         if stopped_midway; then
             try_again "${COMBINED_FORMAT_OPTIONS[@]}"
         fi
-        video tidy
     fi
+    video tidy
     if [[ $rc -eq 0 && $(video state) != "downloaded" ]]; then
         log "Error" "No video was downloaded from ${URL_OR_SEARCH_TERM}"
         rc=1
