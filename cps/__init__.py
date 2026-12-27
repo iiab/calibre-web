@@ -42,6 +42,7 @@ from . import config_sql
 from . import constants
 from . import cache_buster
 from . import ub, db
+from .media_kind import media_kind
 
 try:
     from flask_limiter import Limiter
@@ -89,6 +90,7 @@ log = logger.create()
 app = Flask(__name__)
 app.request_class = PreparsedFormRequest
 app.jinja_env.globals["upload_max_mb"] = constants.UPLOAD_MAX_BYTES // (1024 * 1024)
+app.jinja_env.filters["media_kind"] = media_kind
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
