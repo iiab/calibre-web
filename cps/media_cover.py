@@ -59,6 +59,9 @@ NOT_DARK = ',format=yuv420p,signalstats,metadata=mode=select:key=lavfi.signalsta
 
 # key frames a second apart at least: some files hold nothing else, and some mark every frame as one
 SPREAD = "select='key*(isnan(prev_selected_t)+gte(t-prev_selected_t,1))',"
+# this filter takes frames in threes and drops one or two that are left over: a short clip with one or two
+# key frames has too few to choose from, and its opening card would win
+THREE_AT_LEAST = ',shuffleframes=0 1 2'
 
 # Each try: the options before the input, the filters, and whether the input is piped.
 # A piped picture is read by its content alone, whatever its name and extension say
@@ -69,14 +72,16 @@ DRAWING = (['-f', 'svg_pipe'], ON_WHITE, False)
 # of another format under one of their names gets no cover
 AS_VIDEO = ['-format_whitelist', 'mov,matroska']
 VIDEO_TRIES = (
-    # the most typical of the key frames of the first 30 seconds, thirty of them at most. Where it can,
-    # the file gives its key frames alone (MP4) or the decoder skips the others; elsewhere (VP9 in
-    # WebM) every frame is decoded and the filter keeps the key ones
-    (AS_VIDEO + ['-discard', 'nokey', '-skip_frame', 'nokey', '-t', '30'],
-     SPREAD + VIDEO_SCALE + NOT_DARK + ',thumbnail=n=30', False),
-    # a video whose key frames are all dark, or that marks none: the most typical frame of its
-    # first 20 seconds, taking one a second
+    # the most typical of the key frames of the first 30 seconds, thirty of them at most. Only those reach
+    # the decoder, since a small machine takes too long for every frame of a large VP9 video. FFmpeg
+    # before 7.0 can't do that, and goes on to the next try
+    (AS_VIDEO + ['-discard', 'nokey', '-bsf:v', 'noise=drop=not(key)', '-t', '30'],
+     SPREAD + VIDEO_SCALE + NOT_DARK + THREE_AT_LEAST + ',thumbnail=n=30', False),
+    # a video with fewer than three key frames that are not dark: the most typical frame of its first
+    # 20 seconds, taking one a second
     (AS_VIDEO + ['-t', '20'], 'fps=1,' + VIDEO_SCALE + NOT_DARK + ',thumbnail=n=20', False),
+    # a video that is dark throughout: the most typical of the same frames, dark or not
+    (AS_VIDEO + ['-t', '20'], 'fps=1,' + VIDEO_SCALE + ',thumbnail=n=20', False),
     # failing that its first picture, dark or not, which is all a sound file with cover art holds
     (AS_VIDEO, VIDEO_SCALE, False),
 )
