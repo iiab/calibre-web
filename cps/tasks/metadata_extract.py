@@ -10,7 +10,7 @@ from cps.tasks.download import url_link, guest_user
 
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD, LB_WRAPPER
 from cps.services.worker import WorkerThread
-from cps.tasks.download import DB_TIMEOUT, TaskDownload, lb_wrapper_env
+from cps.tasks.download import DB_TIMEOUT, TaskDownload, bring_waiting_back, has_videos, lb_wrapper_env
 from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.tasks.download import format_duration
 from cps.subproc_wrapper import process_open
@@ -86,26 +86,23 @@ class TaskMetadataExtract(CalibreTask):
         waiting = [(item.task.media_url,) for item in self.worker_thread.tasks
                    if isinstance(item.task, TaskDownload) and item.task.stat == STAT_WAITING]
         with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
-            self._bring_waiting_back(conn)  # if the last request could not
-            if self._has_videos(conn):
+            bring_waiting_back(conn)  # if the last request could not
+            if has_videos(conn):
                 conn.executemany("UPDATE media SET path = 'waiting:' || path, webpath = 'waiting:' || webpath WHERE path = ?", waiting)
                 conn.execute("DELETE FROM media WHERE path LIKE 'http%'")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'captions'").fetchone():
+                    # Before the listing, which can give a new video the id of a forgotten one
+                    conn.execute("DELETE FROM captions WHERE media_id NOT IN (SELECT id FROM media)")
                 conn.commit()
 
     def _bring_waiting_back(self, conn):
-        if not self._has_videos(conn):
-            return
-        # A video this request lists as well has a row of its own by now
-        conn.execute("DELETE FROM media WHERE path LIKE 'waiting:%' AND substr(path, 9) IN (SELECT path FROM media)")
-        conn.execute("UPDATE media SET path = substr(path, 9), webpath = substr(webpath, 9) WHERE path LIKE 'waiting:%'")
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'captions'").fetchone():
-            conn.execute("DELETE FROM captions WHERE media_id NOT IN (SELECT id FROM media)")
-        conn.commit()
-
-    @staticmethod
-    def _has_videos(conn):
-        # xklb adds this column with the first video it lists
-        return "webpath" in [column[1] for column in conn.execute("PRAGMA table_info(media)")]
+        """Each download does this too when it starts, so a busy database or a full disk goes to the log, and the task
+        keeps its own message"""
+        try:
+            bring_waiting_back(conn)
+        except sqlite3.Error as db_error:
+            conn.rollback()
+            log.error("The videos set aside for %s could not be brought back: %s", self.media_url, db_error)
 
     def _fetch_requested_urls(self, conn):
         try:
@@ -190,7 +187,7 @@ class TaskMetadataExtract(CalibreTask):
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
                 time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
-                days_since_publish = (now - time_uploaded).days or 1
+                days_since_publish = max((now - time_uploaded).days, 1)
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except (TypeError, ValueError, sqlite3.Error) as e:
                 # A video its site refuses, or a site without view counts: it comes after the others

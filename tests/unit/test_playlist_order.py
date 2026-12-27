@@ -11,7 +11,7 @@ import cps
 cps.cli_param.gd_path = os.devnull
 
 from cps.services.worker import STAT_CANCELLED, STAT_FAIL, STAT_FINISH_SUCCESS
-from cps.tasks import metadata_extract
+from cps.tasks import download, metadata_extract
 
 COURSE = "https://www.youtube.com/playlist?list=PL1"
 OTHER = "https://www.youtube.com/playlist?list=PL2"
@@ -32,13 +32,15 @@ class Site:
         self.refused = []       # addresses that cannot be listed
         self.ids = {}           # name: its id, where that is not in its address
         self.looked_up = []
+        self.keeps_texts = False
+        self.gives_ids_again = False    # as a database made with sqlite-utils 3 does
         self.worker = SimpleNamespace(tasks=[])
 
     def lb_wrapper(self, task, args):
         address = args[2]
         with sqlite3.connect(self.database) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE)")
-            conn.execute("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, playlists_id INTEGER, "
+            conn.execute(f"CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY {'' if self.gives_ids_again else 'AUTOINCREMENT'}, playlists_id INTEGER, "
                          "duration INTEGER, time_uploaded INTEGER, path TEXT, UNIQUE (playlists_id, path))")
             if address in self.refused:
                 return None
@@ -71,8 +73,11 @@ class Site:
     def add(self, conn, name, playlist):
         # a video that is listed already keeps its row, and the row its place
         if not conn.execute("SELECT 1 FROM media WHERE path = ?", (url(name),)).fetchone():
-            conn.execute("INSERT INTO media (path, webpath, duration, extractor_id) VALUES (?, ?, 60, ?)",
-                         (url(name), url(name), self.ids.get(name, name)))
+            row = conn.execute("INSERT INTO media (path, webpath, duration, extractor_id) VALUES (?, ?, 60, ?)",
+                               (url(name), url(name), self.ids.get(name, name)))
+            if self.keeps_texts:
+                conn.execute("CREATE TABLE IF NOT EXISTS captions (media_id INTEGER, text TEXT)")
+                conn.execute("INSERT INTO captions VALUES (?, ?)", (row.lastrowid, name))
         if playlist:
             conn.execute("UPDATE media SET playlists_id = (SELECT id FROM playlists WHERE path = ?) WHERE path = ?", (playlist, url(name)))
 
@@ -102,6 +107,7 @@ class Site:
 def site(tmp_path, monkeypatch):
     made = Site(str(tmp_path / "xklb-metadata.db"))
     monkeypatch.setattr(metadata_extract, "XKLB_DB_FILE", made.database)
+    monkeypatch.setattr(download, "XKLB_DB_FILE", made.database)
     monkeypatch.setattr(metadata_extract, "MAX_VIDEOS_PER_DOWNLOAD", LIMIT)
     monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
     monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_execute_subprocess",
@@ -131,6 +137,11 @@ def test_longer_playlist_keeps_the_most_watched_per_day(site):
 def test_refused_video_of_a_longer_playlist_comes_last(site):
     site.videos["d"] = None
     assert site.request(OTHER) == ["b", "a", "c"]
+
+
+def test_video_dated_in_the_future_comes_before_a_refused_one(site):
+    site.videos.update({"c": (2000, -3), "d": None})
+    assert site.request(OTHER) == ["c", "b", "a"]
 
 
 def test_videos_over_the_limit_stay_out_of_the_next_playlist(site):
@@ -224,3 +235,57 @@ def test_texts_go_with_their_video(site):
     site.request(COURSE)
     with sqlite3.connect(site.database) as conn:
         assert [text for text, in conn.execute("SELECT text FROM captions ORDER BY text")] == ["a", "b", "d"]
+
+
+def test_new_video_with_the_id_of_a_forgotten_one_has_only_its_own_text(site):
+    site.keeps_texts = site.gives_ids_again = True
+    site.request(OTHER)
+    for item in site.worker.tasks:
+        item.task.stat = STAT_CANCELLED
+
+    site.request(COURSE)
+    with sqlite3.connect(site.database) as conn:
+        texts = conn.execute("SELECT extractor_id, text FROM media JOIN captions ON media_id = media.id ORDER BY media.id").fetchall()
+    assert texts == [("lesson-1", "lesson-1"), ("lesson-2", "lesson-2"), ("lesson-3", "lesson-3")]
+
+
+@pytest.fixture
+def busy(site, monkeypatch):
+    """Another program that takes the download database, and keeps it longer than anyone waits"""
+    for module in (metadata_extract, download):
+        monkeypatch.setattr(module, "DB_TIMEOUT", 0.1)
+    other = sqlite3.connect(site.database, isolation_level=None)
+    yield SimpleNamespace(take=lambda: other.execute("BEGIN IMMEDIATE"), leave=lambda: other.execute("ROLLBACK"))
+    other.close()
+
+
+def test_download_finds_its_video_after_a_listing_that_met_a_busy_database(site, busy, monkeypatch):
+    site.request(COURSE)
+    fetch = metadata_extract.TaskMetadataExtract._fetch_requested_urls
+
+    def then_busy(task, conn):
+        found = fetch(task, conn)
+        busy.take()
+        return found
+
+    monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_fetch_requested_urls", then_busy)
+    assert site.request(url("a")) == ["a"]
+    busy.leave()
+    assert site.pending() == ["a"]
+
+    monkeypatch.setattr(download, "process_open", lambda *args, **kwargs: 1 / 0)  # lb would start here
+    site.worker.tasks[0].task.run(site.worker)
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3", "a"]
+
+
+def test_request_keeps_the_message_of_its_site_when_the_database_is_busy(site, busy, monkeypatch):
+    site.request(COURSE)
+
+    def refuse(task, args):
+        task._set_failure("The site refuses")
+        busy.take()
+
+    monkeypatch.setattr(site, "lb_wrapper", refuse)
+    task = metadata_extract.TaskMetadataExtract("", OTHER, "Admin")
+    task.run(site.worker)
+    assert (task.error, task.stat) == ("The site refuses", STAT_FAIL)
