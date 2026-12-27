@@ -87,7 +87,9 @@ def test_first_error_of_a_listing_is_the_one_shown(request_channel):
     assert queued == []
 
 
-def test_error_of_a_video_is_not_hidden_by_one_of_the_listing(request_channel, tmp_path):
+def test_error_of_a_video_is_not_hidden_by_one_of_the_listing(request_channel, tmp_path, monkeypatch):
+    # a playlist over the limit has each of its videos looked up
+    monkeypatch.setattr(metadata_extract, "MAX_VIDEOS_PER_DOWNLOAD", 0)
     (tmp_path / "xklb-metadata.db.refused").touch()
     task, queued = request_channel()
     assert task.stat == STAT_FAIL
