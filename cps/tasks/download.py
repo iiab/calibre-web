@@ -3,6 +3,7 @@ import re
 import select
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from flask_babel import lazy_gettext as N_, gettext as _
 from datetime import timezone
@@ -20,6 +21,7 @@ from time import sleep
 log = logger.create()
 
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
+DB_TIMEOUT = 30  # seconds to wait while another program holds the download database, as lb does
 
 
 def lb_wrapper_env():
@@ -43,6 +45,33 @@ def format_duration(seconds):
     minutes, seconds = divmod(int(float(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def bring_waiting_back(conn):
+    """Give the videos that waited while a request was listed their address again (_set_waiting_aside in metadata_extract.py)"""
+    if not has_videos(conn) or not conn.execute("SELECT 1 FROM media WHERE path LIKE 'waiting:%'").fetchone():
+        return
+    # A video the request lists as well has a row of its own by now
+    conn.execute("DELETE FROM media WHERE path LIKE 'waiting:%' AND substr(path, 9) IN (SELECT path FROM media)")
+    conn.execute("UPDATE media SET path = substr(path, 9), webpath = substr(webpath, 9) WHERE path LIKE 'waiting:%'")
+    conn.commit()
+
+
+def bring_waiting_back_or_log(media_url):
+    """The same before a download, which lb finds by its address, or after a listing that failed. A busy database or a full
+    disk goes to the log, and the task keeps its own message"""
+    if not os.path.isfile(XKLB_DB_FILE):
+        return
+    try:
+        with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+            bring_waiting_back(conn)
+    except sqlite3.Error as db_error:
+        log.error("The videos set aside could not be brought back for %s: %s", media_url, db_error)
+
+
+def has_videos(conn):
+    # xklb adds this column with the first video it lists
+    return "webpath" in [column[1] for column in conn.execute("PRAGMA table_info(media)")]
 
 
 class TaskDownload(CalibreTask):
@@ -71,6 +100,7 @@ class TaskDownload(CalibreTask):
         self.progress = 0
 
         if self.media_url:
+            bring_waiting_back_or_log(self.media_url)
             subprocess_args = [LB_WRAPPER, "dl", self.media_url]
             log.info("Subprocess args: %s", subprocess_args)
 
@@ -119,7 +149,7 @@ class TaskDownload(CalibreTask):
                 p.wait()
 
                 # Database operations
-                with sqlite3.connect(XKLB_DB_FILE) as conn:
+                with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
                     try:
                         requested_file_row = conn.execute(
                             "SELECT path FROM media WHERE webpath = ? AND path NOT LIKE 'http%'",
@@ -146,7 +176,6 @@ class TaskDownload(CalibreTask):
                             ).fetchone()
                             if media_row:
                                 conn.execute("DELETE FROM media WHERE id = ?", (media_row[0],))
-                                conn.execute("DELETE FROM captions WHERE media_id = ?", (media_row[0],))
                             return
                     except sqlite3.Error as db_error:
                         log.error("An error occurred while trying to connect to the database: %s", db_error)
@@ -215,7 +244,7 @@ class TaskDownload(CalibreTask):
 
     def read_error_from_database(self):
         """Read the error from the database"""
-        with sqlite3.connect(XKLB_DB_FILE) as conn:
+        with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
             error_row = conn.execute(
                 "SELECT error FROM media WHERE webpath = ?",
                 (self.media_url,),
