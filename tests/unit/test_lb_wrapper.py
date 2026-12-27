@@ -13,18 +13,25 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-URL = "https://example.org/watch?v=lesson"
+# With an id as long as those of YouTube
+URL = "https://example.org/watch?v=lessonVideo"
 # A name with a space, inside a folder with the name of Calibre-Web's uploads
 DOWNLOADS = "calibre_web/all downloads"
 SITE, UPLOADER = "Youtube", "calibre_web"
-FORMAT = "--format=bv*[height>0]+ba/b[height>0]/bv*+ba/b"
+FORMAT = ("--format=bv*[height>0][ext~='^(mp4|webm|mkv)$']+ba/b[height>0][ext~='^(mp4|webm|mkv)$']"
+          "/bv*[ext~='^(mp4|webm|mkv)$']+ba/b[ext~='^(mp4|webm|mkv)$']/bv*+ba/b")
+COMBINED = "--format=b[height>0][ext~='^(mp4|webm|mkv)$']/b[ext~='^(mp4|webm|mkv)$']/" + FORMAT.removeprefix("--format=")
 SORT = "--format-sort=lang,res:{},vcodec:h264,+hasaud,acodec:aac"
-PICTURE = "Lesson_[1]_140.40k_[lesson].f135.mp4"
-THUMBNAIL = "Lesson_[1]_140.40k_[lesson].webp"
-VIDEO = "Lesson_[1]_140.40k_[lesson].mp4"
-SUBTITLES = "Lesson_[1]_140.40k_[lesson].fr.srt"
-FRAMES = "Lesson_[1]_140.40k_[lesson] frames"
+PICTURE = "Lesson_[1]_140.40k_[lessonVideo].f135.mp4"
+THUMBNAIL = "Lesson_[1]_140.40k_[lessonVideo].webp"
+VIDEO = "Lesson_[1]_140.40k_[lessonVideo].mp4"
+SUBTITLES = "Lesson_[1]_140.40k_[lessonVideo].fr.srt"
+FRAMES = "Lesson_[1]_140.40k_[lessonVideo] frames"
 ANOTHER = "Another lesson_2.10k_[another].mp4"
+# Another site's video whose page has the same name
+SAME_ID = "Welcome_20.00_[lessonVideo].mp4"
+ARCHIVE = "https://web.archive.org/web/0id_/http://wayback-fakeurl.archive.org/yt/"
+COPY = "Old lesson_[lessonVideo].webm"
 
 # The stand-in does what library 4.3.6 does where the script depends on it.
 # `lb download --include URL` takes the rows whose path or webpath holds URL, or
@@ -38,16 +45,21 @@ ANOTHER = "Another lesson_2.10k_[another].mp4"
 #   file     the video comes with its subtitles, named as OUTTMPL names them
 #   part     the picture, the thumbnail and a folder come, not the video
 #   earlier  the same under another name, as the number of views changes
-#   backup   as part, while a backup links the files of the folder
+#   copy     the picture comes, and the video from a web archive: its row has the
+#            archive's address and details, and the requested row is removed
+#   backup   as part, while a backup links the finished videos of the folder
 #   thumbnail  the thumbnail comes alone
 #   nothing  nothing comes
 #   upload   nothing comes, while a book is uploaded to Calibre-Web
 #   final    the site's answer is final: library removes the row
+#   mistaken  as part, but library takes a thumbnail that isn't there for a final
+#            answer, and removes the row
 #   lost     the thumbnail comes, and the row names a file that is not there
 #   a number lb itself ends with that code
 # With an -o option that has no id, the names have none.
-# A failed try leaves its error on the row, which a later success keeps. What
-# comes carries the site's date, as with yt-dlp's --mtime.
+# A failed try leaves its error on the row, which a later success keeps, and puts
+# the row's number in place of the video's id. What comes carries the site's
+# date, as with yt-dlp's --mtime.
 FAKE_LB = """#!{python}
 import json, os, sqlite3, sys
 
@@ -95,7 +107,7 @@ for rowid, downloaded in taken:
 
     def own(name):
         template = [arg for arg in args if arg.startswith("-o")][-1]
-        return name if "%(id" in template else name.replace("_[1]_140.40k_[lesson]", "")
+        return name if "%(id" in template else name.replace("_[1]_140.40k_[lessonVideo]", "")
 
     video = os.path.join(folder, own("{video}"))
 
@@ -113,15 +125,26 @@ for rowid, downloaded in taken:
         con.execute("UPDATE media SET path = ?, time_downloaded = ? WHERE rowid = ?", (video, now, rowid))
     elif outcome == "final":
         con.execute("DELETE FROM media WHERE rowid = ?", (rowid,))
-    elif outcome in ("part", "earlier", "backup", "thumbnail", "nothing", "upload"):
-        con.execute("UPDATE media SET error = 'ERROR: refused' WHERE rowid = ?", (rowid,))
+    elif outcome == "copy":
+        write("{picture}")
+        archived = os.path.join(folder, "..", "..", "YoutubeWebArchive", "{uploader}")
+        os.makedirs(archived, exist_ok=True)
+        video = os.path.realpath(os.path.join(archived, "{copy}"))
+        write(video)
+        con.execute("DELETE FROM media WHERE rowid = ?", (rowid,))
+        con.execute("INSERT INTO media (path, webpath, title, time_downloaded) VALUES (?, ?, 'Old lesson', ?)", (video, "{archive}" + url[-11:], now))
+    elif outcome in ("part", "mistaken", "earlier", "backup", "thumbnail", "nothing", "upload"):
+        con.execute("UPDATE media SET error = 'ERROR: refused', extractor_id = rowid WHERE rowid = ?", (rowid,))
         if outcome == "backup":
-            os.link(os.path.join(folder, "{another}"), os.path.join(box, "backup"))
+            for number, finished in enumerate(("{another}", "{same_id}")):
+                os.link(os.path.join(folder, finished), os.path.join(box, "backup" + str(number)))
         if outcome in ("part", "backup", "thumbnail"):
             write("{thumbnail}")
-        if outcome in ("part", "backup"):
+        if outcome in ("part", "mistaken", "backup"):
             write("{picture}")
             os.makedirs(os.path.join(folder, own("{frames}")), exist_ok=True)
+        if outcome == "mistaken":
+            con.execute("DELETE FROM media WHERE rowid = ?", (rowid,))
         if outcome == "earlier":
             write(*(name.replace("140.40k", "139.90k") for name in ("{picture}", "{thumbnail}")))
         if outcome == "upload":
@@ -142,8 +165,8 @@ def wrapper(tmp_path):
     tools.mkdir()
     shutil.copy(REPO / "scripts" / "lb-wrapper", scripts / "lb-wrapper")
     (tools / "lb").write_text(FAKE_LB.format(
-        python=sys.executable, site=SITE, uploader=UPLOADER, another=ANOTHER, frames=FRAMES,
-        video=VIDEO, picture=PICTURE, thumbnail=THUMBNAIL, subtitles=SUBTITLES))
+        python=sys.executable, site=SITE, uploader=UPLOADER, another=ANOTHER, same_id=SAME_ID, frames=FRAMES,
+        video=VIDEO, picture=PICTURE, thumbnail=THUMBNAIL, subtitles=SUBTITLES, archive=ARCHIVE, copy=COPY))
     (tmp_path / "clock").write_text(f"{int(time.time())}\n")
     (tools / "sleep").write_text('#!/bin/sh\necho "$1" >> "$FAKE_LB_BOX/clock"\n')
     (tools / "yt-dlp").write_text("#!/bin/sh\n")
@@ -152,10 +175,10 @@ def wrapper(tmp_path):
         script.chmod(0o755)
     con = sqlite3.connect(tmp_path / "xklb.db")
     con.execute(
-        "CREATE TABLE media (path TEXT, webpath TEXT, error TEXT, download_attempts INT DEFAULT 0,"
+        "CREATE TABLE media (path TEXT, webpath TEXT, extractor_id TEXT, title TEXT, time_uploaded INT, error TEXT, download_attempts INT DEFAULT 0,"
         " time_modified INT DEFAULT 0, time_downloaded INT DEFAULT 0, time_subtitle_downloaded INT, time_subtitle_modified INT)"
     )
-    con.execute("INSERT INTO media (path, webpath) VALUES (?, ?)", (URL, URL))
+    con.execute("INSERT INTO media (path, webpath, extractor_id, title, time_uploaded) VALUES (?, ?, 'lessonVideo', 'Lesson', 1696464000)", (URL, URL))
     con.commit()
     con.close()
 
@@ -206,8 +229,8 @@ def sound(name, codec="mp4a.40.2", **more):
     return {"format_id": name, "vcodec": "none", "acodec": codec, "ext": "m4a", **more}
 
 
-def both(name, width, height, **more):
-    return picture(name, width, height, **{"acodec": "mp4a.40.2", **more})
+def both(name, width, height, *codec, **more):
+    return picture(name, width, height, *codec, **{"acodec": "mp4a.40.2", **more})
 
 
 FRENCH = {"language": "fr", "language_preference": 10}
@@ -245,23 +268,52 @@ OFFERS = {
     "one that does not say its size": (
         [both("unknown", None, None)],
         "unknown", "unknown"),
+    "a smaller Ogg file, as on the Internet Archive": (
+        [both("0", 532, 300, None, acodec=None, ext="ogv"), both("1", 1280, 720, None, acodec=None)],
+        "1", "1"),
+    "an MP4 that does not say its size, and an Ogg file": (
+        [both("0", 532, 300, ext="ogv"), both("1", None, None)],
+        "1", "1"),
+    "an Ogg file alone": (
+        [both("0", 532, 300, ext="ogv")],
+        "0", "0"),
+    "picture and sound always apart": (
+        [picture("134", 640, 360), picture("135", 854, 480), sound("140")],
+        "135+140", "135+140"),
+    "an Ogg file with its sound, picture and sound of the other kinds apart": (
+        [both("0", 532, 300, ext="ogv"), picture("135", 854, 480), sound("140")],
+        "135+140", "135+140"),
 }
+
+
+def taken(call, formats):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    options = yt_dlp.parse_options(format_options(call)).ydl_opts
+    video = {"id": "lesson", "title": "Lesson", "extractor": "school", "webpage_url": "https://example.org/lesson",
+             "formats": [{"url": f"https://example.org/{offered['format_id']}", **offered} for offered in formats]}
+    with yt_dlp.YoutubeDL({**options, "quiet": True, "simulate": True}) as ydl:
+        return ydl.process_ie_result(video, download=False)["format_id"]
 
 
 @pytest.mark.parametrize("offer", OFFERS)
 def test_format_yt_dlp_takes(wrapper, offer):
-    yt_dlp = pytest.importorskip("yt_dlp")
     formats, first, third = OFFERS[offer]
     code, calls, log = wrapper("part part file")
 
-    def taken(call):
-        options = yt_dlp.parse_options(format_options(call)).ydl_opts
-        video = {"id": "lesson", "title": "Lesson", "extractor": "school", "webpage_url": "https://example.org/lesson",
-                 "formats": [{"url": f"https://example.org/{offered['format_id']}", **offered} for offered in formats]}
-        with yt_dlp.YoutubeDL({**options, "quiet": True, "simulate": True}) as ydl:
-            return ydl.process_ie_result(video, download=False)["format_id"]
+    assert [taken(call, formats) for call in calls] == [first, first, third]
 
-    assert [taken(call) for call in calls] == [first, first, third]
+
+def test_each_kind_of_file_calibre_web_takes_comes_before_another(wrapper):
+    import cps
+
+    cps.cli_param.gd_path = os.devnull
+
+    from cps.constants import EXTENSIONS_VIDEO
+
+    code, calls, log = wrapper("file")
+
+    for kind in EXTENSIONS_VIDEO:
+        assert taken(calls[0], [both("ogg", 532, 300, ext="ogv"), both(kind, 1280, 720, ext=kind)]) == kind
 
 
 def test_picture_size_is_one_setting(wrapper):
@@ -315,8 +367,8 @@ def test_third_try_takes_picture_and_sound_together(wrapper):
     assert code == 0
     assert len(calls) == 3
     assert format_options(calls[1]) == format_options(calls[0])
-    assert format_options(calls[2]) == [*format_options(calls[0]), "--format=b[height>0]/b"]
-    assert "Trying again with --format=b[height>0]/b." in log
+    assert format_options(calls[2]) == [*format_options(calls[0]), COMBINED]
+    assert f"Trying again with {COMBINED}." in log
 
 
 def test_operator_options_come_last_on_every_try(wrapper):
@@ -350,10 +402,9 @@ def folder(tmp_path):
 
 EARLIER = {
     ANOTHER,
-    # another site's video whose page has the same name
-    "Welcome_20.00_[lesson].mp4",
+    SAME_ID,
     # the same video, from a request that failed
-    "Lesson_[1]_138.70k_[lesson].f135.mp4",
+    "Lesson_[1]_138.70k_[lessonVideo].f135.mp4",
 }
 
 
@@ -423,13 +474,49 @@ def test_download_folder_behind_a_link(wrapper, tmp_path):
     assert names(tmp_path / "disk" / SITE / UPLOADER) == {VIDEO, SUBTITLES, THUMBNAIL, FRAMES}
 
 
-@pytest.mark.parametrize("outcomes", ["part", "part final", "part 3"])
-def test_video_that_did_not_come_keeps_its_files(wrapper, folder, outcomes):
-    # a later download of the same video can go on from them
+@pytest.mark.parametrize("outcomes", ["part", "earlier part", "part final", "part 3", "thumbnail", "backup part"])
+def test_video_that_did_not_come_leaves_no_file(wrapper, folder, outcomes):
     code, calls, log = wrapper(outcomes)
 
     assert code != 0
-    assert names(folder) == EARLIER | {PICTURE, THUMBNAIL, FRAMES}
+    assert names(folder) - {FRAMES} == EARLIER
+
+
+def test_copy_from_a_web_archive_is_taken(wrapper, tmp_path, folder):
+    # library adds this column the first time a download fails
+    rows(tmp_path, "ALTER TABLE media DROP COLUMN error")
+
+    code, calls, log = wrapper("copy")
+
+    copy = tmp_path / DOWNLOADS / "YoutubeWebArchive" / UPLOADER / COPY
+    assert code == 0
+    assert len(calls) == 1
+    assert copy.is_file()
+    # The download task finds the video by the requested address
+    assert rows(tmp_path, "SELECT path, webpath, title, time_uploaded FROM media") == [(str(copy), URL, "Lesson", 1696464000)]
+    assert f"Its copy at {ARCHIVE}lessonVideo was taken." in log
+    assert names(folder) == EARLIER
+
+
+def test_copy_from_a_web_archive_at_the_second_try(wrapper, tmp_path, folder):
+    code, calls, log = wrapper("part copy")
+
+    assert code == 0
+    assert len(calls) == 2
+    assert names(tmp_path / DOWNLOADS / "YoutubeWebArchive" / UPLOADER) == {COPY}
+    assert names(folder) - {FRAMES} == EARLIER
+
+
+@pytest.mark.parametrize("address", [ARCHIVE + "anotherOneo", "https://example.net/lessonVideo"])
+def test_another_video_is_not_taken_for_the_copy(wrapper, tmp_path, address):
+    book = tmp_path / "another.webm"
+    book.touch()
+    rows(tmp_path, "INSERT INTO media (path, webpath) VALUES (?, ?)", str(book), address)
+
+    code, calls, log = wrapper("final")
+
+    assert code == 1
+    assert rows(tmp_path, "SELECT webpath FROM media") == [(address,)]
 
 
 def test_video_that_came_after_a_failed_try_keeps_no_error(wrapper, tmp_path):
@@ -465,6 +552,25 @@ def test_final_answer_is_not_tried_again(wrapper):
 
     assert code == 1
     assert len(calls) == 1
+    assert f"No video was downloaded from {URL}" in log
+
+
+@pytest.mark.parametrize("outcomes, tries", [("mistaken file", 2), ("part mistaken file", 3), ("mistaken mistaken file", 3)])
+def test_video_without_its_large_thumbnail_is_tried_again(wrapper, tmp_path, outcomes, tries):
+    code, calls, log = wrapper(outcomes)
+
+    assert code == 0
+    assert len(calls) == tries
+    # its row is the one of before the first try, with the file that came
+    assert rows(tmp_path, "SELECT webpath, extractor_id, title, time_uploaded FROM media") == [(URL, "lessonVideo", "Lesson", 1696464000)]
+    assert [os.path.basename(path) for path, in rows(tmp_path, "SELECT path FROM media")] == [VIDEO]
+
+
+def test_video_without_its_large_thumbnail_that_never_comes(wrapper, folder):
+    code, calls, log = wrapper("mistaken")
+
+    assert code == 1
+    assert len(calls) == 3
     assert f"No video was downloaded from {URL}" in log
 
 
@@ -541,10 +647,11 @@ def download(tmp_path, monkeypatch):
     from cps.tasks import download
 
     con = sqlite3.connect(tmp_path / "xklb.db")
-    con.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT)")
+    con.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT, size INT)")
     con.commit()
     con.close()
     monkeypatch.setattr(download, "LB_WRAPPER", str(tmp_path / "lb-wrapper"))
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(download, "XKLB_DB_FILE", str(tmp_path / "xklb.db"))
 
     def run(script, seconds):

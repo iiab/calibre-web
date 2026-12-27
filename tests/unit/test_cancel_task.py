@@ -74,6 +74,7 @@ def box(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "XKLB_DB_FILE", str(tmp_path / "xklb.db"))
         monkeypatch.setattr(module, "lb_wrapper_env",
                             lambda: {**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"})
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
     shelves, library = [], []
     monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_create_shelf", lambda *args: shelves.append(args))
@@ -193,7 +194,7 @@ def test_video_on_its_way_into_the_library_arrives(box, monkeypatch):
     video = box.path / "lesson.mp4"
     video.touch()
     with sqlite3.connect(box.path / "xklb.db") as conn:
-        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT)")
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT, size INT)")
         conn.execute("INSERT INTO media (path, webpath) VALUES (?, 'https://example.org/lesson')", (str(video),))
     box.program("lb-wrapper", "true\n")
     seen = []

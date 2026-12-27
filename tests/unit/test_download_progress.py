@@ -112,6 +112,7 @@ def rows(tmp_path, monkeypatch):
     """Run a download with a stand-in for lb-wrapper that prints each text at its second, and note what the row says:
     (second, progress, message). The clock moves only when the task waits, so a busy machine changes nothing"""
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(download, "XKLB_DB_FILE", str(tmp_path / "xklb.db"))
     monkeypatch.setattr(download, "datetime", SimpleNamespace(now=lambda tz=None: clock.now))
     monkeypatch.setattr(download.TaskDownload, "was_cancelled", lambda self: True)  # it ends when the script does
@@ -196,7 +197,7 @@ def test_megabytes_show_when_the_site_gives_no_size(rows):
 def test_error_leaves_out_the_line_about_the_sizes(rows, tmp_path, monkeypatch):
     monkeypatch.setattr(download.TaskDownload, "was_cancelled", lambda self: False)
     with sqlite3.connect(tmp_path / "xklb.db") as conn:
-        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT)")
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT, webpath TEXT, error TEXT, size INT)")
         conn.execute("CREATE TABLE captions (media_id INTEGER)")
         conn.execute("INSERT INTO media (path, webpath, error) VALUES (?, ?, ?)", (URL, URL, """\
 [info] lesson: Downloading 1 format(s): picture+sound
