@@ -9,7 +9,6 @@ from flask_babel import lazy_gettext as N_, gettext as _
 from datetime import timezone
 from flask import g
 from markupsafe import escape, Markup
-from sqlalchemy import func
 from cps import app, config, db, ub
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO, LB_WRAPPER
@@ -40,6 +39,12 @@ def find_downloaded_video(book_path):
                  if name.lower().endswith(VIDEO_EXTENSIONS)), None)
 
 
+def book_id_in_path(path):
+    """A book's folder ends with its id, and an edited title or author renames the rest of it"""
+    book_id = re.search(r"\((\d+)\)$", os.path.dirname(path))
+    return int(book_id.group(1)) if book_id else None
+
+
 def format_duration(seconds):
     """Seconds as HH:MM:SS, with the hours counted past 24."""
     minutes, seconds = divmod(int(float(seconds)), 60)
@@ -63,13 +68,14 @@ def has_videos(conn):
 
 
 class TaskDownload(CalibreTask):
-    def __init__(self, task_message, media_url, current_user_name, shelf_id, duration, live_status):
+    def __init__(self, task_message, media_url, current_user_name, shelf_id, duration, live_status, playlist=None):
         super(TaskDownload, self).__init__(task_message)
         self.message = task_message
         self.media_url = media_url
         self.media_url_link = url_link(media_url)
         self.current_user_name = current_user_name
         self.shelf_id = shelf_id
+        self.playlist = playlist or [media_url]  # the addresses of all the videos of the request, in their order
         self.duration = format_duration(duration) if duration else "unknown"
         self.live_status = live_status
         self.start_time = self.end_time = datetime.now(timezone.utc)
@@ -186,7 +192,9 @@ class TaskDownload(CalibreTask):
                         self._set_failure(Markup("{} failed to download: Calibre-Web did not receive a video file.").format(self.media_url_link))
                         return
                     # 2024-02-17: Dedup Design Evolving... https://github.com/iiab/calibre-web/pull/125
-                    conn.execute("UPDATE media SET path = ? WHERE webpath = ?", (new_video_path, self.media_url))
+                    # The size too, since lb can note it before it adds the subtitles, and _downloaded_book compares it
+                    conn.execute("UPDATE media SET path = ?, size = ? WHERE webpath = ?",
+                                 (new_video_path, os.path.getsize(new_video_path), self.media_url))
                     conn.execute("UPDATE media SET webpath = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", new_video_path))
                     self.progress = 1.0
 
@@ -213,15 +221,17 @@ class TaskDownload(CalibreTask):
 
     def _already_in_library(self):
         """Link the book of a video downloaded earlier, on the playlist's shelf too, while the library holds its file"""
+        book = None
         try:
             with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
                 book = self._downloaded_book(conn)
-                if book is None:
-                    return False
-                conn.execute("DELETE FROM media WHERE path = ?", (self.media_url,))  # listed for this request
-                conn.commit()
+                if book:
+                    conn.execute("DELETE FROM media WHERE path = ?", (self.media_url,))  # listed for this request
+                    conn.commit()
         except Exception as e:
-            log.error("The library was not searched for %s: %s", self.media_url, e)
+            # A row that could not be deleted is forgotten by the next listing, so a book that was found still counts
+            log.error("The download database failed while %s was looked for in the library: %s", self.media_url, e)
+        if book is None:
             return False
         ub_session = ub.init_db_thread()
         try:
@@ -240,27 +250,49 @@ class TaskDownload(CalibreTask):
         ).fetchall()
         with app.app_context():
             for path, size in rows:
-                # A book's folder ends with its id, and an edited title or author renames the rest of it
-                book_id = re.search(r"\((\d+)\)$", os.path.dirname(path))
-                book = db.CalibreDB(app).get_book(int(book_id.group(1))) if book_id else None
+                book_id = book_id_in_path(path)
+                book = db.CalibreDB(app).get_book(book_id) if book_id else None
                 for data in book.data if book else ():
                     file = os.path.join(config.config_calibre_dir, book.path, f"{data.name}.{data.format.lower()}")
                     if os.path.isfile(file) and os.path.getsize(file) == size:
                         return book.id, book.title
         return None
 
+    def _places_in_playlist(self):
+        """The place in the playlist of each book that holds one of its videos, by the rows their downloads left"""
+        try:
+            with closing(sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT)) as conn:
+                rows = conn.execute("SELECT path, webpath FROM media WHERE webpath LIKE '%&timestamp=%' AND path NOT LIKE 'http%'").fetchall()
+        except sqlite3.Error as db_error:
+            log.error("The order of the playlist of %s is not known: %s", self.media_url, db_error)
+            return {}
+        places = {url: place for place, url in enumerate(self.playlist)}
+        downloaded = [(path, webpath.rpartition("&timestamp=")[0]) for path, webpath in rows]
+        return {book_id_in_path(path): places[url] for path, url in downloaded if url in places}
+
     def _add_to_shelf(self, ub_session, book_id):
-        """Add the book at the end of the playlist's shelf, unless it is there already"""
+        """Add the book to the playlist's shelf, unless it is there already"""
         if self.shelf_id is None:
             return
         # The book is in the library by now: a shelf that is gone or busy does not undo the download
         try:
+            places = self._places_in_playlist()
             shelf = ub_session.query(ub.Shelf).filter(ub.Shelf.id == self.shelf_id).one()
-            on_shelf = ub_session.query(ub.BookShelf).filter(ub.BookShelf.shelf == shelf.id)
-            if on_shelf.filter(ub.BookShelf.book_id == book_id).first():
+            on_shelf = ub_session.query(ub.BookShelf).filter(ub.BookShelf.shelf == shelf.id).order_by(ub.BookShelf.order, ub.BookShelf.id).all()
+            if book_id in [row.book_id for row in on_shelf]:
                 return
-            max_order = on_shelf.with_entities(func.max(ub.BookShelf.order)).scalar()
-            shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=(max_order or 0) + 1))
+            # What is on the shelf keeps its order, which people can change. A video goes right after the nearest one
+            # before it in the playlist that is on the shelf, else right before the nearest one after it, else at the
+            # end. The order of a playlist over the limit is the one it is downloaded in, most views per day first.
+            own_place = self.playlist.index(self.media_url)
+            found = [(places[row.book_id], index) for index, row in enumerate(on_shelf) if row.book_id in places]
+            before = [place for place in found if place[0] < own_place]
+            after = [place for place in found if place[0] > own_place]
+            index = max(before)[1] + 1 if before else min(after)[1] if after else len(on_shelf)
+            order = (on_shelf[index - 1].order or 0) + 1 if index else 1
+            shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=order))
+            for next_order, row in enumerate(on_shelf[index:], order + 1):
+                row.order = next_order
             shelf.last_modified = datetime.now(timezone.utc)
             ub_session.commit()
         except Exception as e:
