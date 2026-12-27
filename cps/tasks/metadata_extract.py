@@ -74,7 +74,7 @@ class TaskMetadataExtract(CalibreTask):
             return None
 
     def _remove_shorts_from_db(self, conn):
-        conn.execute("DELETE FROM media WHERE path LIKE '%shorts%'")
+        conn.execute("DELETE FROM media WHERE path LIKE 'http%shorts%'")
         conn.commit()
 
     def _set_waiting_aside(self):
@@ -125,10 +125,19 @@ class TaskMetadataExtract(CalibreTask):
             self._set_failure(Markup("{} failed: An error occurred ({}) while trying to connect to the database.").format(self.media_url_link, db_error))
             return {}
 
-    def _create_shelf(self):
-        """Create the playlist's public shelf, owned by Guest, so it stays when the account that asked for it is deleted"""
+    def _create_shelf(self, conn):
+        """Take the shelf an earlier request made for this playlist, or create a public one, owned by Guest, so it
+        stays when the account that asked for it is deleted"""
         ub_session = ub.init_db_thread()
         try:
+            known = None
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'playlist_shelves'").fetchone():
+                known = conn.execute("SELECT shelf_uuid FROM playlist_shelves WHERE url = ?", (self.media_url,)).fetchone()
+            shelf_object = ub_session.query(ub.Shelf).filter(ub.Shelf.uuid == known[0], ub.Shelf.is_public == 1).first() if known else None
+            if shelf_object:
+                self.shelf_id = shelf_object.id
+                self.shelf_title = shelf_object.name
+                return
             guest = guest_user(ub_session)
             shelf_title = self.shelf_title
             suffix = 1
@@ -144,8 +153,14 @@ class TaskMetadataExtract(CalibreTask):
             self.shelf_id = shelf_object.id
             self.shelf_title = shelf_title
             log.info("Shelf %s created", shelf_title)
+            # Last, so that the videos go on the shelf even when the download database is busy or the disk is full.
+            # By uuid, since the id of a deleted shelf is given to the next new one.
+            conn.execute("CREATE TABLE IF NOT EXISTS playlist_shelves (url TEXT PRIMARY KEY, shelf_uuid TEXT)")
+            conn.execute("INSERT OR REPLACE INTO playlist_shelves VALUES (?, ?)", (self.media_url, shelf_object.uuid))
+            conn.commit()  # lb-wrapper writes to this database next
         except Exception as e:
             ub_session.rollback()
+            conn.rollback()
             log.error("An error occurred while creating the shelf %s: %s", self.shelf_title, e)
         finally:
             ub_session.close()
@@ -186,10 +201,12 @@ class TaskMetadataExtract(CalibreTask):
         return dict(sorted(requested_urls.items(), key=lambda item: item[1]["views_per_day"], reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
 
     def _add_download_tasks_to_worker(self, requested_urls):
+        playlist = list(requested_urls)
         for index, (requested_url, url_data) in enumerate(requested_urls.items()):
             task_download = TaskDownload(_("Downloading %(url)s...", url=requested_url),
                                          requested_url,
-                                         self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"])
+                                         self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"],
+                                         playlist=playlist)
             WorkerThread.add(self.current_user_name, task_download)
             num_requested_urls = len(requested_urls)
             total_duration = sum(url_data["duration"] for url_data in requested_urls.values())
@@ -256,7 +273,7 @@ class TaskMetadataExtract(CalibreTask):
                 return
 
             if self.is_playlist:
-                self._create_shelf()
+                self._create_shelf(conn)
             # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
             # day, which takes a metadata lookup for every video it lists. So does a page that holds many videos
             # without being a playlist.
