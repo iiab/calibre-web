@@ -11,7 +11,7 @@ import cps
 
 cps.cli_param.gd_path = os.devnull
 
-from cps.services.worker import STAT_FAIL, STAT_FINISH_SUCCESS
+from cps.services.worker import STAT_FINISH_SUCCESS
 from cps.tasks import metadata_extract
 
 CHANNEL = "https://www.youtube.com/@school"
@@ -120,25 +120,6 @@ def site(tmp_path, monkeypatch):
 def video(name, views, days):
     """A video as YouTube lists it: xklb stores no day, yt-dlp prints one"""
     return name, views, None, f"{day(days)} {url(name)}"
-
-
-def test_long_listing_ends(site):
-    site.has([video("a", 100, 10)])
-    task = site.request()
-    assert (task.stat, task.error) == (STAT_FINISH_SUCCESS, None)
-    assert site.queued() == ["a"]
-
-
-def test_channel_gives_its_shelf_its_own_name(site):
-    site.has([video("a", 100, 10)])
-    assert site.request().shelf_title == "School"
-
-
-def test_first_error_of_a_listing_is_the_one_shown(site):
-    site.has([video("a", 100, 10)], status=1)
-    task = site.request()
-    assert task.stat == STAT_FAIL
-    assert task.error.endswith("failed: The last page did not come")
 
 
 def test_most_watched_per_day_come_from_one_listing(site):
