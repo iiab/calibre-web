@@ -39,6 +39,30 @@ def test_author_is_who_published_the_video(record, author):
     assert download.video_author(record) == author
 
 
+YOUTUBE = "https://www.youtube.com/watch?v=aYAGB11YrSs"
+OWN = {"original_url": YOUTUBE, "uploader": "Tom & Jerry_1", "extractor_key": "Youtube", "upload_date": "20261201"}
+COPY = {"original_url": "https://web.archive.org/web/20261210000000/" + YOUTUBE, "uploader": "Tom and Jerry",
+        "extractor_key": "YoutubeWebArchive", "upload_date": "20261130"}
+# yt-dlp knows no name for this archive, and gives its address as the uploader
+OTHER_COPY = {"original_url": "https://ghostarchive.org/varchive/aYAGB11YrSs", "uploader": "ghostarchive.org",
+              "extractor_key": "Generic", "webpage_url_domain": "ghostarchive.org"}
+
+
+@pytest.mark.parametrize("records, author, publisher, date", [
+    # YouTube refused the video, and lb took a copy
+    ([COPY], "Tom and Jerry", "Youtube", "2026-11-30"),
+    ([OTHER_COPY], "", "Youtube", ""),
+    # what YouTube says comes first, whichever line does
+    ([OWN, COPY], "Tom \uff06 Jerry_1", "Youtube", "2026-12-01"),
+    ([COPY, OWN], "Tom \uff06 Jerry_1", "Youtube", "2026-12-01"),
+    # a copy of another video
+    ([{**COPY, "original_url": COPY["original_url"][:-1] + "x"}], "", "", ""),
+])
+def test_copy_from_an_archive_says_what_youtube_does_not(records, author, publisher, date):
+    record = download.read_video_record([json.dumps(record) + "\n" for record in records], YOUTUBE)
+    assert (download.video_author(record), download.video_publisher(record), download.video_date(record)) == (author, publisher, date)
+
+
 @pytest.mark.parametrize("site, domain, publisher", [
     ("Youtube", "youtube.com", "Youtube"),
     ("Generic", "www.example.org", "example.org"),
