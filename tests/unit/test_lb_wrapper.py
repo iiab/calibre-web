@@ -52,6 +52,8 @@ COPY = "Old lesson_[lessonVideo].webm"
 #   nothing  nothing comes
 #   upload   nothing comes, while a book is uploaded to Calibre-Web
 #   final    the site's answer is final: library removes the row
+#   mistaken  as part, but library takes a thumbnail that isn't there for a final
+#            answer, and removes the row
 #   lost     the thumbnail comes, and the row names a file that is not there
 #   a number lb itself ends with that code
 # With an -o option that has no id, the names have none.
@@ -131,16 +133,18 @@ for rowid, downloaded in taken:
         write(video)
         con.execute("DELETE FROM media WHERE rowid = ?", (rowid,))
         con.execute("INSERT INTO media (path, webpath, title, time_downloaded) VALUES (?, ?, 'Old lesson', ?)", (video, "{archive}" + url[-11:], now))
-    elif outcome in ("part", "earlier", "backup", "thumbnail", "nothing", "upload"):
+    elif outcome in ("part", "mistaken", "earlier", "backup", "thumbnail", "nothing", "upload"):
         con.execute("UPDATE media SET error = 'ERROR: refused', extractor_id = rowid WHERE rowid = ?", (rowid,))
         if outcome == "backup":
             for number, finished in enumerate(("{another}", "{same_id}")):
                 os.link(os.path.join(folder, finished), os.path.join(box, "backup" + str(number)))
         if outcome in ("part", "backup", "thumbnail"):
             write("{thumbnail}")
-        if outcome in ("part", "backup"):
+        if outcome in ("part", "mistaken", "backup"):
             write("{picture}")
             os.makedirs(os.path.join(folder, own("{frames}")), exist_ok=True)
+        if outcome == "mistaken":
+            con.execute("DELETE FROM media WHERE rowid = ?", (rowid,))
         if outcome == "earlier":
             write(*(name.replace("140.40k", "139.90k") for name in ("{picture}", "{thumbnail}")))
         if outcome == "upload":
@@ -548,6 +552,25 @@ def test_final_answer_is_not_tried_again(wrapper):
 
     assert code == 1
     assert len(calls) == 1
+    assert f"No video was downloaded from {URL}" in log
+
+
+@pytest.mark.parametrize("outcomes, tries", [("mistaken file", 2), ("part mistaken file", 3), ("mistaken mistaken file", 3)])
+def test_video_without_its_large_thumbnail_is_tried_again(wrapper, tmp_path, outcomes, tries):
+    code, calls, log = wrapper(outcomes)
+
+    assert code == 0
+    assert len(calls) == tries
+    # its row is the one of before the first try, with the file that came
+    assert rows(tmp_path, "SELECT webpath, extractor_id, title, time_uploaded FROM media") == [(URL, "lessonVideo", "Lesson", 1696464000)]
+    assert [os.path.basename(path) for path, in rows(tmp_path, "SELECT path FROM media")] == [VIDEO]
+
+
+def test_video_without_its_large_thumbnail_that_never_comes(wrapper, folder):
+    code, calls, log = wrapper("mistaken")
+
+    assert code == 1
+    assert len(calls) == 3
     assert f"No video was downloaded from {URL}" in log
 
 

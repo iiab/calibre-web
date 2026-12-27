@@ -164,8 +164,9 @@ else
 fi
 
 # The requested video, by its row in xklb's database:
-#   video read   its id on its site, its title and its date, as they stand before
-#                the first try. A failed try overwrites the id
+#   video read   the row, as it stands before the first try. A failed try
+#                overwrites the video's id
+#   video restore  puts that row back when it is gone
 #   video adopt  when YouTube refuses a video, xklb asks three web archives for a
 #                copy. It records the copy under the archive's address and removes
 #                the requested row. This gives the copy that row's address, title
@@ -196,7 +197,10 @@ videos = [row["path"] for row in rows if os.path.isfile(row["path"])]
 
 if action == "read":
     for row in rows[:1]:
-        print(json.dumps({name: row[name] for name in ("extractor_id", "title", "time_uploaded") if name in row.keys()}))
+        print(json.dumps(dict(row)))
+elif action == "restore" and known and not rows:
+    con.execute(f"INSERT INTO media ({', '.join(known)}) VALUES ({', '.join('?' * len(known))})", list(known.values()))
+    con.commit()
 elif action == "adopt" and not rows:
     details = {name: known[name] for name in ("title", "time_uploaded") if known.get(name)} | {"webpath": url}
     for path, address in con.execute("SELECT path, webpath FROM media WHERE webpath LIKE 'http%'").fetchall():
@@ -273,9 +277,17 @@ run_download() {
 # something all the same, e.g. the picture without its sound, the download is
 # tried again. Uploads to Calibre-Web, which may pass through calibre_web in the
 # same folder, are no sign of it.
+written_since() {
+    (cd "${TMP_DOWNLOADS_DIR}" && find . -path ./calibre_web -prune -o -type f -newerct "@$1" -print -quit)
+}
+
 stopped_midway() {
-    [[ $rc -eq 0 && $(video state) == "pending" &&
-        -n $(cd "${TMP_DOWNLOADS_DIR}" && find . -path ./calibre_web -prune -o -type f -newerct "@${STARTED}" -print -quit) ]]
+    # xklb removes the row when the site's answer is final, and takes a thumbnail
+    # that is not there for such an answer. A try that wrote something had none
+    if [[ $rc -eq 0 && -z $(video state) && -n $(written_since "${LAST_TRY}") ]]; then
+        video restore
+    fi
+    [[ $rc -eq 0 && $(video state) == "pending" && -n $(written_since "${STARTED}") ]]
 }
 
 try_again() {
