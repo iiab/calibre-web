@@ -814,6 +814,8 @@ def test_only_the_key_frames_of_a_vp9_video_are_decoded(tmp_path):
     decoded = subprocess.run(["ffmpeg", "-nostdin"] + before_the_input + ["-i", film, "-vf", "showinfo", "-f", "null", "-"],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stderr
 
+    if "cannot be applied to input" in decoded:
+        pytest.skip("needs ffmpeg 7.0 or newer")
     assert decoded.count(" pts_time:") == 6
 
 
