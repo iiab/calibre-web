@@ -17,11 +17,14 @@ VIDEO = "https://www.youtube.com/watch?v=a"
 
 # Lists one video, in tables like those of xklb, and says as much as xklb does with -vv for a long channel
 LB_WRAPPER = """
-import sqlite3, sys
+import os, sqlite3, sys
 database, status, url = sys.argv[1:4]
 conn = sqlite3.connect(database)
 if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'media'").fetchone():
-    sys.exit()  # the video is looked up by itself after the listing
+    # the video is looked up by itself after the listing
+    if os.path.exists(database + ".refused"):
+        sys.exit("ERROR: [youtube] a: Sign in to confirm your age")
+    sys.exit()
 print("Downloading webpage", file=sys.stderr, flush=True)
 for title in ("School", "School - Videos", "School - Live"):
     print("[download] Downloading playlist: " + title, flush=True)
@@ -81,4 +84,12 @@ def test_first_error_of_a_listing_is_the_one_shown(request_channel):
     task, queued = request_channel(status=1)
     assert task.stat == STAT_FAIL
     assert task.error.endswith("failed: The last page did not come")
+    assert queued == []
+
+
+def test_error_of_a_video_is_not_hidden_by_one_of_the_listing(request_channel, tmp_path):
+    (tmp_path / "xklb-metadata.db.refused").touch()
+    task, queued = request_channel()
+    assert task.stat == STAT_FAIL
+    assert task.error.endswith("failed: Sign in to confirm your age")
     assert queued == []

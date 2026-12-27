@@ -42,6 +42,7 @@ class TaskMetadataExtract(CalibreTask):
         self.message = None
 
     def _execute_subprocess(self, subprocess_args):
+        self.extractor_error = None  # what the listing said is not the error of one of its videos
         try:
             # Both outputs come through one pipe, read to its end: lb-wrapper stops at a pipe that is full
             with process_open(subprocess_args, env=lb_wrapper_env(), serr=STDOUT) as p:
