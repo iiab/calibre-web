@@ -366,43 +366,6 @@ def toggle_cc(book_id, column_id):
     return ""
 
 
-@editbook.route("/ajax/toggle_cc/<int:book_id>/<int:column_id>", methods=['POST'])
-@login_required_if_no_ano
-@edit_required
-def toggle_cc(book_id, column_id):
-    book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
-    if not book:
-        return "Book not found", 404
-
-    cc = next((column for column in calibre_db.get_all_cc_columns() if column.id == column_id), None)
-    if not cc or cc.datatype != 'bool':
-        return "Invalid column", 400
-    if column_id not in db.cc_classes:
-        # A column created by another worker process is not available until reload
-        return "Custom column is not loaded, please reload Calibre-Web", 409
-
-    cc_string = "custom_column_" + str(column_id)
-    current_value = False
-    if len(getattr(book, cc_string)) > 0:
-        current_value = bool(getattr(book, cc_string)[0].value)
-
-    to_save = {cc_string: 'False' if current_value else 'True'}
-    try:
-        # Updating the books row fires Calibre's books_update_trg, which needs title_sort().
-        calibre_db.create_functions(config)
-        edit_single_cc_data(book_id, book, column_id, to_save)
-        book.last_modified = datetime.now(timezone.utc)
-        calibre_db.set_metadata_dirty(book.id)
-        kobo_sync_status.remove_synced_book(book_id, all=True)
-        calibre_db.session.commit()
-    except Exception as ex:
-        calibre_db.session.rollback()
-        log.error_or_exception(ex)
-        return "Error", 400
-
-    return ""
-
-
 @editbook.route("/ajax/editbooks/<param>", methods=['POST'])
 @login_required_if_no_ano
 @edit_required
