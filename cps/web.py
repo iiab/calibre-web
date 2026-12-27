@@ -211,14 +211,11 @@ def update_view():
 
 # The frontend can now use this data to render the new comment without a reload.
 @web.route("/ajax/comment/<int:book_id>", methods=['POST'])
-@login_required_if_no_ano
+@user_login_required
 def post_comment(book_id):
-    if not current_user.is_authenticated:
-        return jsonify({"error": _("Please log in to post a comment.")}), 401
-
-    comment_text = (request.form.get("comment") or "").strip()
+    comment_text = request.form.get("comment")
     if not comment_text:
-        return jsonify({"error": _("Missing comment text")}), 400
+        return jsonify({"error": "Missing comment text"}), 400
 
     new_comment = ub.ContentComments(user_id=int(current_user.id), book_id=book_id, comment=comment_text)
     ub.session.add(new_comment)
@@ -231,14 +228,11 @@ def post_comment(book_id):
 
 
 @web.route("/ajax/rate/<int:book_id>", methods=['POST'])
-@login_required_if_no_ano
+@user_login_required
 def post_rate(book_id):
     rating_val = request.form.get("rating", type=int)
     if rating_val not in [1, -1, 0]:
         return _("Invalid rating value"), 400
-
-    if current_user.id is None:
-        return _("Please log in to rate this content"), 401
 
     existing = ub.session.query(ub.ContentRatings).filter(ub.ContentRatings.user_id == int(current_user.id),
                                                         ub.ContentRatings.book_id == book_id).first()
@@ -2066,18 +2060,8 @@ def show_book(book_id):
             if media_format.format.lower() in constants.EXTENSIONS_IMAGE:
                 entry.image_entries.append(media_format.format.lower())
 
-        # Choose a single media context for detail-page labels (tie-breaker priority)
-        if entry.video_entries:
-            media_context = "video"
-        elif entry.image_entries:
-            media_context = "image"
-        elif entry.audio_entries:
-            media_context = "audio"
-        else:
-            media_context = "book"
-
         entry.user_comments = ub.session.query(ub.ContentComments).filter(ub.ContentComments.book_id == book_id).order_by(ub.ContentComments.created_at.desc()).all()
-        if current_user.id is not None:
+        if current_user.is_authenticated:
             entry.user_rating = ub.session.query(ub.ContentRatings).filter(ub.ContentRatings.book_id == book_id, ub.ContentRatings.user_id == int(current_user.id)).first()
         else:
             entry.user_rating = None
@@ -2088,7 +2072,6 @@ def show_book(book_id):
                                      is_xhr=request.headers.get('X-Requested-With') == 'XMLHttpRequest',
                                      title=entry.title,
                                      books_shelfs=book_in_shelves,
-                                     media_context=media_context,
                                      page="book")
     else:
         log.debug("Selected book is unavailable. File does not exist or is not accessible")

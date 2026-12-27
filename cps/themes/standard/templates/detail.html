@@ -137,6 +137,7 @@
                                     {% endfor %}
                                 </ul>
                                 <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
+
                                     {% for format in entry.data %}
                                         {% if format.format|lower in entry.video_entries %}
                                             <li><a class="dropdown-item" target="_blank"
@@ -164,6 +165,7 @@
                                     {% endfor %}
                                 </ul>
                                 <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
+
                                     {% for format in entry.data %}
                                         {% if format.format|lower in entry.image_entries %}
                                             <li><a class="dropdown-item" target="_blank"
@@ -340,27 +342,9 @@
                           method="POST">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <label class="block-label">
-                            {% set mc = media_context|default('book') %}
-                            {% set toggle_action = _('Read') %}
-                            {% set toggle_checked = _('Mark As Unread') %}
-                            {% set toggle_unchecked = _('Mark As Read') %}
-                            {% set toggle_tooltip = _('Mark Book as Read or Unread') %}
-
-                            {% if mc == 'video' or mc == 'image' %}
-                                {% set toggle_action = _('Viewed') %}
-                                {% set toggle_checked = _('Mark As Unviewed') %}
-                                {% set toggle_unchecked = _('Mark As Viewed') %}
-                                {% set toggle_tooltip = _('Mark content as Viewed or Unviewed') %}
-                            {% elif mc == 'audio' %}
-                                {% set toggle_action = _('Listened') %}
-                                {% set toggle_checked = _('Mark As Unlistened') %}
-                                {% set toggle_unchecked = _('Mark As Listened') %}
-                                {% set toggle_tooltip = _('Mark content as Listened or Unlistened') %}
-                            {% endif %}
-                            <input id="have_read_cb" data-checked="{{ toggle_checked }}"
-                                   data-unchecked="{{ toggle_unchecked }}" type="checkbox"
+                            <input id="have_read_cb" type="checkbox"
                                    {% if entry.read_status %}checked{% endif %}>
-                            <span data-bs-toggle="tooltip" title="{{ toggle_tooltip }}">{{ toggle_action }}</span>
+                            <span data-bs-toggle="tooltip" title="{{_('Mark Book as Read or Unread')}}">{{ _('Read') }}</span>
                         </label>
                     </form>
                     {% if current_user.check_visibility(32768) %}
@@ -475,20 +459,12 @@
                     </div>
 
                     <div id="comment-section" style="margin-top: 20px;">
-                        <div id="comment-feedback" class="alert alert-info" role="alert" style="display:none;"></div>
-                        {% if current_user.is_authenticated %}
-                            <form id="comment-form">
-                                <div class="form-group">
-                                    <textarea id="comment-text" class="form-control" rows="3" placeholder="{{ _('Add a comment...') }}"></textarea>
-                                </div>
-                                <button type="submit" class="btn btn-primary">{{ _('Post Comment') }}</button>
-                            </form>
-                        {% else %}
-                            <div class="alert alert-info" role="alert">
-                                {{ _('Please log in to post a comment.') }}
-                                <a href="{{ url_for('web.login', next=request.url) }}">{{ _('Log in') }}</a>
+                        <form id="comment-form">
+                            <div class="form-group">
+                                <textarea id="comment-text" class="form-control" rows="3" placeholder="{{ _('Add a comment...') }}"></textarea>
                             </div>
-                        {% endif %}
+                            <button type="submit" class="btn btn-primary">{{ _('Post Comment') }}</button>
+                        </form>
 
                         <div id="comments-list" style="margin-top: 20px;">
                             {% for comment in entry.user_comments %}
@@ -522,17 +498,7 @@
 <script src="{{ url_for('static', filename='js/details.js') }}"></script>
 <script src="{{ url_for('static', filename='js/fullscreen.js') }}"></script>
 <script type="text/javascript">
-function showCommentFeedback(message) {
-    var box = $('#comment-feedback');
-    if (!box.length) return;
-    if (message) {
-        box.text(message).show();
-    } else {
-        box.hide().text('');
-    }
-}
-
-$(document).on('click', '#rate-up, #rate-down', function() {
+$('#rate-up, #rate-down').click(function() {
     var rating = $(this).data('rating');
     var isActive = $(this).hasClass('active');
     var sendRating = isActive ? 0 : rating;
@@ -546,40 +512,30 @@ $(document).on('click', '#rate-up, #rate-down', function() {
 
 
 //This updates the UI instantly and keeps the user in context.
-$(document).on('submit', '#comment-form', function(e) {
+$('#comment-form').submit(function(e) {
     e.preventDefault();
-    showCommentFeedback(null);
-    var comment = ($('#comment-text').val() || '').trim();
+    var comment = $('#comment-text').val();
     if (!comment) return;
 
     $.post("{{ url_for('web.post_comment', book_id=entry.id) }}", {comment: comment, csrf_token: "{{ csrf_token() }}"})
         .done(function(data) {
-            if (!data || !data.user || !data.created_at || !data.comment) {
-                showCommentFeedback("{{ _('Please log in to post a comment.') }}");
-                return;
-            }
             // Format the date for display
             var date = new Date(data.created_at);
             var formatted = date.toLocaleString(undefined, {
                 year: 'numeric', month: '2-digit', day: '2-digit',
                 hour: '2-digit', minute: '2-digit'
             });
-
-            var wrapper = $('<div/>').addClass('comment').attr('style', 'border-bottom: 1px solid #eee; padding: 10px 0;');
-            wrapper.append($('<strong/>').text(data.user));
-            wrapper.append(' ');
-            wrapper.append($('<small/>').addClass('text-muted').text(formatted));
-            wrapper.append($('<p/>').text(data.comment));
-            $('#comments-list').prepend(wrapper);
+            // Append new comment
+            $('#comments-list').prepend(
+                '<div class="comment" style="border-bottom: 1px solid #eee; padding: 10px 0;">' +
+                '<strong>' + data.user + '</strong> <small class="text-muted">' + formatted + '</small>' +
+                '<p>' + data.comment + '</p>' +
+                '</div>'
+            );
             $('#comment-text').val(''); // Clear textarea
         })
         .fail(function(xhr) {
-            if (xhr && xhr.status === 401) {
-                showCommentFeedback("{{ _('Please log in to post a comment.') }}");
-                return;
-            }
-            var msg = (xhr && xhr.responseJSON && xhr.responseJSON.error) ? xhr.responseJSON.error : "{{ _('Error posting comment') }}";
-            showCommentFeedback(msg);
+            alert(xhr.responseJSON.error || "Error posting comment");
         });
 });
 </script>
