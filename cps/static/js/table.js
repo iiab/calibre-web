@@ -16,7 +16,7 @@
  */
 
 /* exported TableActions, RestrictionActions, EbookActions, TaskActions, responseHandler */
-/* global getPath, confirmDialog */
+/* global Bloodhound, getPath, confirmDialog */
 
 var selections = [];
 var reload = false;
@@ -236,6 +236,25 @@ $(function() {
         }
     });
 
+    // Suggest the names of languages for what is typed after the last comma, as the page of one book does
+    if ($("#languages_input").length) {
+        const languages = new Bloodhound({
+            datumTokenizer: (language) => [language.name],
+            queryTokenizer: (query) => [query],
+            remote: {url: getPath() + "/get_languages_json?q=%QUERY", wildcard: "%QUERY"}
+        });
+        $("#languages_input").typeahead({highlight: true, hint: false}, {
+            name: "languages",
+            display: "name",
+            source: function(query, syncResults, asyncResults) {
+                const before = query.match(/^(.*,\s*)?/)[0];
+                languages.search(query.slice(before.length).trim(), syncResults, function(found) {
+                    asyncResults(found.map((language) => ({name: before + language.name})));
+                });
+            }
+        });
+    }
+
     $("#edit_selected_confirm").click(function(event) {
         let removeFields = $(".remove-metadata:checked").map(function() {
             return $(this).data("field");
@@ -272,7 +291,7 @@ $(function() {
                 $("#authors_input").val("");
                 $("#categories_input").val("");
                 $("#series_input").val("");
-                $("#languages_input").val("");
+                $("#languages_input").typeahead("val", "");
                 $("#publishers_input").val("");
                 var ratingInput = $("#rating_input");
                 ratingInput.val("");
@@ -287,7 +306,12 @@ $(function() {
                 $("#flash_danger").remove();
 
                 if (!jQuery.isEmptyObject(data)) {
+                    const messages = new Set();
                     data.forEach(function(item) {
+                        if (messages.has(item.msg)) {
+                            return;
+                        }
+                        messages.add(item.msg);
                         if (item.success === true) {
                             result = "success";
                         } else {
