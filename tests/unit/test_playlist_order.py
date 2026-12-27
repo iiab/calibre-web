@@ -285,18 +285,19 @@ def test_download_finds_its_video_after_a_listing_that_met_a_busy_database(site,
     assert site.pending() == ["lesson-1", "lesson-2", "lesson-3", "a"]
 
 
-@pytest.mark.parametrize("trouble", ["busy", "not readable"])
-def test_request_keeps_the_message_of_its_site_when_the_database_is_not_there_for_it(site, busy, monkeypatch, trouble):
+@pytest.mark.parametrize("trouble", ["is busy", "cannot be opened"])
+def test_request_keeps_the_message_of_its_site_when_the_database(site, busy, monkeypatch, trouble):
     site.request(COURSE)
+
+    def cannot_open(*args, **kwargs):
+        raise sqlite3.OperationalError("unable to open database file")
 
     def refuse(task, args):
         task._set_failure("The site refuses")
-        if trouble == "busy":
+        if trouble == "is busy":
             busy.take()
         else:
-            os.rename(site.database, site.database + ".gone")
-            with open(site.database, "w") as f:
-                f.write("this is no database, and long enough for sqlite to look at its header " * 20)
+            monkeypatch.setattr(sqlite3, "connect", cannot_open)
 
     monkeypatch.setattr(site, "lb_wrapper", refuse)
     task = metadata_extract.TaskMetadataExtract("", OTHER, "Admin")
