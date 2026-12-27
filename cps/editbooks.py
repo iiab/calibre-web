@@ -210,7 +210,8 @@ def media():
 
 
 # Called by the download task, in a request context of its own, as the user who asked for the video.
-# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave.
+# reported: fields of BookMeta as the video's site reports them. An empty one leaves what the file gave, except an
+# author: where the site names nobody, the book is by Unknown.
 def move_mediafile(requested_file, **reported):
     log.info("Requested file: %s", requested_file)
     requested_file = open(requested_file, "rb")
@@ -228,7 +229,7 @@ def move_mediafile(requested_file, **reported):
         meta, error = file_handling_on_upload(requested_file)
         if error:
             raise ValueError(" ".join(get_flashed_messages()))
-        meta = meta._replace(**{field: value for field, value in reported.items() if value})
+        meta = meta._replace(**{field: value for field, value in reported.items() if value or field == "author"})
 
         (
             db_book,

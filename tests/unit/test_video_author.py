@@ -15,6 +15,7 @@ import cps
 cps.cli_param.gd_path = os.devnull
 
 from cps import db, editbooks, uploader
+from cps.constants import BookMeta
 from cps.tasks import download
 
 VIDEO = "https://example.org/watch?v=lesson"
@@ -93,7 +94,14 @@ def test_new_book_is_filed_under_its_own_author(authors, monkeypatch):
     assert (sort, names, author.name) == ("Jean_Paul", ["Jean_Paul"], "Jean_Paul")
 
 
-def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch):
+@pytest.mark.parametrize("record, handed_over", [
+    ({"uploader": "Lekol / Jaden_2: Sid", "extractor_key": "Vimeo", "upload_date": "20261201"},
+     {"author": "Lekol / Jaden_2: Sid", "publisher": "Vimeo", "pubdate": "2026-12-01"}),
+    ({"extractor_key": "Generic", "webpage_url_domain": "example.org"},
+     {"author": "", "publisher": "example.org", "pubdate": ""}),
+    (None, {}),  # no line for the video: the book keeps what the file gave
+])
+def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch, record, handed_over):
     film = tmp_path / "lesson_[lesson].mp4"
     film.write_bytes(b"film")
     database = tmp_path / "xklb-metadata.db"
@@ -104,8 +112,7 @@ def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch):
     handed = {}
 
     def lb_wrapper(command, env, **kwargs):
-        Path(env["VIDEO_RECORD"]).write_text(json.dumps(
-            {"original_url": VIDEO, "uploader": "Lekol / Jaden_2: Sid", "extractor_key": "Vimeo", "upload_date": "20261201"}))
+        Path(env["VIDEO_RECORD"]).write_text(json.dumps({"original_url": VIDEO, **record}) if record else "")
         return SimpleNamespace(poll=lambda: 0, wait=lambda: 0)
 
     def add_to_library(self, requested_file, **reported):
@@ -118,18 +125,67 @@ def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch):
     monkeypatch.setattr(download.TaskDownload, "_add_to_library", add_to_library)
     download.TaskDownload("Downloading", VIDEO, "lise", None, 8, "not_live").run(None)
 
-    assert handed["author"] == "Lekol / Jaden_2: Sid"
-    assert handed["publisher"] == "Vimeo"
-    assert handed["pubdate"] == "2026-12-01"
+    assert handed == {"languages": "", **handed_over}
 
 
-@pytest.mark.parametrize("folders, uploaded, day", [
-    ("calibre-web/Youtube/A channel", 1764590400, "2025-12-01"),
-    ("calibre-web/Generic", 1764590400, "2025-12-01"),  # the site names nobody
-    ("films", 1764590400, "2025-12-01"),
-    ("calibre-web/Youtube/A channel", None, ""),
+@pytest.mark.parametrize("reported, author", [
+    ({"author": "Lekol Jaden"}, "Lekol Jaden"),
+    ({"author": ""}, "Unknown"),  # the site names nobody, and its address is in the folder's name
+    ({}, "www.example.org"),
 ])
-def test_video_keeps_its_title_in_any_folder_and_without_a_date(tmp_path, monkeypatch, folders, uploaded, day):
+def test_book_is_by_whom_the_site_names(tmp_path, monkeypatch, authors, reported, author):
+    film = tmp_path / "lesson.mp4"
+    film.write_bytes(b"film")
+    meta = BookMeta(file_path=str(film), extension=".mp4", title="A lesson", author="www.example.org", cover=None,
+                    description="", tags="", series="", series_id="", languages="", publisher="", pubdate="", identifiers=[])
+
+    class BookReached(Exception):
+        pass
+
+    def create_book_on_upload(modify_date, meta):
+        raise BookReached(editbooks.prepare_authors(meta.author, ""))
+
+    authors.connection().connection.connection.create_function("uuid4", 0, lambda: "")
+    monkeypatch.setattr(editbooks, "calibre_db", SimpleNamespace(session=authors, create_functions=lambda config: None))
+    monkeypatch.setattr(editbooks, "file_handling_on_upload", lambda requested_file: (meta, None))
+    monkeypatch.setattr(editbooks, "create_book_on_upload", create_book_on_upload)
+    monkeypatch.setattr(editbooks, "_", lambda text: text)
+    with pytest.raises(BookReached) as reached:
+        editbooks.move_mediafile(str(film), **reported)
+    assert reached.value.args == ([author],)
+
+
+def test_later_request_takes_nothing_back(tmp_path, monkeypatch):
+    """yt-dlp puts picture and sound together, then lb asks the site again for the subtitles, and is told less."""
+    yt_dlp = pytest.importorskip("yt_dlp")
+    file = tmp_path / "record.json"
+    file.touch()
+    monkeypatch.setenv("VIDEO_RECORD", str(file))
+    conf = Path(download.__file__).parents[2] / "scripts" / "yt-dlp-record.conf"
+    options = yt_dlp.parse_options([f"--config-locations={conf}"]).ydl_opts
+    formats = [{"format_id": "picture", "url": VIDEO + "/picture.mp4", "ext": "mp4", "vcodec": "h264", "acodec": "none"},
+               {"format_id": "sound", "url": VIDEO + "/sound.m4a", "ext": "m4a", "vcodec": "none", "acodec": "aac"}]
+    video = {"id": "abc", "title": "A lesson", "extractor": "vimeo", "extractor_key": "Vimeo", "original_url": VIDEO}
+    told = {"uploader": "Lekol Jaden", "timestamp": 1796094000}  # 1 December 2026, 03:00 UTC
+    with yt_dlp.YoutubeDL({**options, "format": "bv+ba", "quiet": True}) as ydl:
+        monkeypatch.setattr(ydl, "process_info", lambda chosen: ydl.run_all_pps("after_move", chosen))  # no download
+        ydl.process_ie_result({**video, **told, "formats": [dict(format) for format in formats]})
+        ydl.process_ie_result({**video, "formats": [dict(format) for format in formats]}, download=False)
+
+    with open(file) as record_file:
+        record = download.read_video_record(record_file, VIDEO)
+    assert (download.video_author(record), download.video_publisher(record), download.video_date(record)) == (
+        "Lekol Jaden", "Vimeo", "2026-12-01")
+
+
+@pytest.mark.parametrize("folders, uploaded, author, publisher, day", [
+    ("calibre-web/Youtube/Lekol_Jaden", 1764590400, "Lekol Jaden", "Youtube", "2025-12-01"),  # as lb-wrapper lays them out
+    ("calibre-web/Generic", 1764590400, "Unknown", "", "2025-12-01"),  # the site names nobody
+    ("films", 1764590400, "Unknown", "", "2025-12-01"),
+    ("calibre-web/Youtube/A channel", None, "A channel", "Youtube", ""),
+])
+def test_video_keeps_its_title_in_any_folder_and_without_a_date(
+        tmp_path, monkeypatch, folders, uploaded, author, publisher, day):
     film = tmp_path / folders / "A lesson_1.20k_[abc].mp4"
     film.parent.mkdir(parents=True)
     film.write_bytes(b"film")
@@ -142,10 +198,9 @@ def test_video_keeps_its_title_in_any_folder_and_without_a_date(tmp_path, monkey
         conn.execute("INSERT INTO captions VALUES (1, 'About this lesson')")
     conn.close()
     monkeypatch.setattr(uploader, "XKLB_DB_FILE", str(database))
-    monkeypatch.setattr(uploader, "_", lambda text: text)
 
     meta = uploader.video_metadata(str(film), "A lesson_1.20k_[abc]", ".mp4")
 
-    assert (meta.title, meta.author, meta.publisher, meta.pubdate[:10]) == ("A lesson: part 1", "Unknown", "", day)
+    assert (meta.title, meta.author, meta.publisher, meta.pubdate[:10]) == ("A lesson: part 1", author, publisher, day)
     assert meta.cover == str(film.with_suffix(".webp"))
     assert "About this lesson" in meta.description

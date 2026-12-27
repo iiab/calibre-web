@@ -54,8 +54,8 @@ def format_duration(seconds):
 
 
 def read_video_record(record_file, media_url):
-    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file, one for each
-    download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
+    """What the site reports about the video at this address, from the lines yt-dlp wrote to this file before and after
+    each download (scripts/yt-dlp-record.conf). lb may have downloaded other videos too: every listed one whose address
     holds this one. Empty when there is no line for the video."""
     video_record = {}
     for line in record_file:
@@ -65,7 +65,7 @@ def read_video_record(record_file, media_url):
             log.warning("A line on a downloaded video can't be read: %s", error)
             continue
         if record.get("original_url") == media_url:
-            video_record = record
+            video_record.update(record)
     return video_record
 
 
@@ -191,9 +191,11 @@ class TaskDownload(CalibreTask):
                                 "SELECT error, webpath FROM media WHERE webpath = ?",
                                 (self.media_url,),
                             ).fetchone()
-                            if error and error[0]:
-                                log.error("[xklb] An error occurred while trying to download %s: %s", error[1], error[0])
-                                self._set_failure(f"{error[1]} failed to download: {error[0]}")
+                            # lb may take what yt-dlp says about the record for a part of the error
+                            reason = re.sub(r"(?m)^\[info\] Writing .*\n?", "", error[0] or "").strip() if error else ""
+                            if reason:
+                                log.error("[xklb] An error occurred while trying to download %s: %s", error[1], reason)
+                                self._set_failure(f"{error[1]} failed to download: {reason}")
                             else:
                                 log.error("%s failed to download: No path or error found in the database (likely the video failed due to unavailable fragments?)", self.media_url)
                                 self._set_failure(Markup("{} failed to download: No downloaded file was recorded in the database.").format(self.media_url_link))
@@ -212,10 +214,12 @@ class TaskDownload(CalibreTask):
 
                     self.message = self.message + "\n" + f"Almost done..."
                     video_record = read_video_record(record_file, self.media_url)
-                    book_id, book_title, new_video_path = self._add_to_library(
-                        requested_file, languages=book_language(video_record.get("language")),
-                        author=video_author(video_record), publisher=video_publisher(video_record),
-                        pubdate=video_date(video_record))
+                    # The downloaded files can be in another language than the video: a dubbed one
+                    language = (book_language(video_record.get("language"))
+                                or book_language(video_record.get("video_language")))
+                    reported = {"author": video_author(video_record), "publisher": video_publisher(video_record),
+                                "pubdate": video_date(video_record)} if video_record else {}
+                    book_id, book_title, new_video_path = self._add_to_library(requested_file, languages=language, **reported)
                     # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                     file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
                     self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
