@@ -116,6 +116,7 @@ def site(tmp_path, monkeypatch):
     made = Site(str(tmp_path / "xklb-metadata.db"))
     monkeypatch.setattr(metadata_extract, "XKLB_DB_FILE", made.database)
     monkeypatch.setattr(download, "XKLB_DB_FILE", made.database)
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(metadata_extract, "MAX_VIDEOS_PER_DOWNLOAD", LIMIT)
     monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
     monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_execute_subprocess",
