@@ -168,11 +168,6 @@ EXTENSIONS_VIDEO = {'mp4', 'webm', 'mkv'}
 # Largest request body accepted (uploads); matches IIAB's nginx client_max_body_size
 UPLOAD_MAX_BYTES = 10000 * 1024 * 1024
 EXTENSIONS_IMAGE = {'jpg', 'jpeg', 'png', 'gif', 'svg', 'webp'}    
-EXTENSIONS_BOOK = {
-    'txt', 'pdf', 'epub', 'kepub', 'mobi', 'azw', 'azw3',
-    'cbr', 'cbz', 'cbt', 'cb7', 'djvu', 'djv',
-    'prc', 'doc', 'docx', 'fb2', 'html', 'rtf', 'lit', 'odt'
-}
 EXTENSIONS_CONVERT_FROM = ['pdf', 'epub', 'mobi', 'azw3', 'docx', 'rtf', 'fb2', 'lit', 'lrf',
                            'txt', 'htmlz', 'rtf', 'odt', 'cbz', 'cbr', 'prc']
 EXTENSIONS_CONVERT_TO = ['pdf', 'epub', 'mobi', 'azw3', 'docx', 'rtf', 'fb2',

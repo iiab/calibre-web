@@ -1,7 +1,7 @@
 {% import 'image.html' as image %}
 {% extends theme("layout.html") %}
 {% block body %}
-{% if current_user.show_detail_random() and page != "discover" %}
+{% if current_user.show_detail_random() and page != "discover" and random %}
 <div class="discover random-books mb-4">
   <h2 class="random-books h4 mb-3">{{_('Discover')}}</h2>
   <div class="row display-flex row-cols-2 row-cols-md-4 row-cols-lg-6 g-3">
@@ -157,6 +157,8 @@
       </div>
     </div>
     {% endfor %}
+    {% elif page in ('videos', 'audios', 'images', 'books') %}
+    <p>{{_('No Results Found')}}</p>
   {% endif %}
   </div>
 </div>

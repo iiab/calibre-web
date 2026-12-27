@@ -555,6 +555,11 @@ def render_media_books(page, media_type, order):
                                                             db.books_series_link,
                                                             db.Books.id == db.books_series_link.c.book,
                                                             db.Series)
+    if current_user.show_detail_random():
+        # the random row above the list holds this kind too
+        random = (calibre_db.generate_linked_query(config.config_read_column, db.Books)
+                  .filter(media_filter).filter(calibre_db.common_filters())
+                  .order_by(func.random()).limit(config.config_random_books).all())
     title_map = {
         "video": _("Videos"),
         "audio": _("Audio"),
