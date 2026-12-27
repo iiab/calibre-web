@@ -74,7 +74,8 @@ def options_from_lb_wrapper(tmp_path, monkeypatch, **env):
         shutil.copy(Path(__file__).parents[2] / "scripts" / name, scripts)
     env = {"PATH": f"{scripts}:{os.environ['PATH']}", "GIVEN": str(tmp_path / "given"),
            "XKLB_LOG_FILE": str(tmp_path / "xklb.log"), "TMP_DOWNLOADS_DIR": str(tmp_path / "downloads"), **env}
-    subprocess.run([str(scripts / "lb-wrapper"), "dl", VIDEO], env=env, check=True, capture_output=True, timeout=60)
+    # lb-wrapper says at the end that the download failed, since this lb saves no video
+    subprocess.run([str(scripts / "lb-wrapper"), "dl", VIDEO], env=env, capture_output=True, timeout=60)
 
     conf, *given = (tmp_path / "given").read_text().split("\0")
     monkeypatch.setenv("VIDEO_RECORD_CONF", conf)

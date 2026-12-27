@@ -3,6 +3,7 @@ import os
 import re
 import select
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from tempfile import NamedTemporaryFile
@@ -176,7 +177,9 @@ class TaskDownload(CalibreTask):
 
             # Execute the download process using process_open
             try:
-                p = process_open(subprocess_args, env={**lb_wrapper_env(), "VIDEO_RECORD": record_file.name}, newlines=True)
+                # Nothing reads the script's error output here, and a pipe that fills up
+                # would stop the script.
+                p = process_open(subprocess_args, env={**lb_wrapper_env(), "VIDEO_RECORD": record_file.name}, serr=subprocess.DEVNULL, newlines=True)
 
                 # Define the patterns for the subprocess output
                 # Equivalent Regex's: https://github.com/iiab/calibre-web/blob/8684ffb491244e15ab927dfb390114240e483eb3/scripts/lb-wrapper#L59-L60
@@ -216,6 +219,11 @@ class TaskDownload(CalibreTask):
                             self.message = Markup("{} is taking longer than expected. It could be a stuck download due to unavailable fragments (<a href='https://github.com/yt-dlp/yt-dlp/issues/2137' target='_blank'>yt-dlp/yt-dlp#2137</a>) and/or an error in xklb's media_check. Please wait as we keep trying. See <a href='https://github.com/iiab/calibre-web/pull/223' target='_blank'>#223</a> for more info.").format(self.media_url_link)
                     sleep(0.1)
 
+                # A second or third try may still be writing: read on until the script ends
+                while p.poll() is None:
+                    self.end_time = datetime.now(timezone.utc)
+                    if select.select([p.stdout], [], [], 0.1)[0] and not p.stdout.readline():
+                        break
                 p.wait()
 
                 # Database operations

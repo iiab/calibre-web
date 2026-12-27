@@ -14,7 +14,7 @@ import cps
 
 cps.cli_param.gd_path = os.devnull
 
-from cps import db, editbooks, uploader
+from cps import db, editbooks, media_metadata
 from cps.constants import BookMeta
 from cps.tasks import download
 
@@ -198,9 +198,9 @@ def test_video_keeps_its_title_in_any_folder_and_without_a_date(
         conn.execute("INSERT INTO media VALUES (1, ?, ?, 'abc', 'A lesson: part 1', ?)", (str(film), VIDEO, uploaded))
         conn.execute("INSERT INTO captions VALUES (1, 'About this lesson')")
     conn.close()
-    monkeypatch.setattr(uploader, "XKLB_DB_FILE", str(database))
+    monkeypatch.setattr(media_metadata, "XKLB_DB_FILE", str(database))
 
-    meta = uploader.video_metadata(str(film), "A lesson_1.20k_[abc]", ".mp4")
+    meta = media_metadata.video_metadata(str(film), "A lesson_1.20k_[abc]", ".mp4")
 
     assert (meta.title, meta.author, meta.publisher, meta.pubdate[:10]) == ("A lesson: part 1", author, publisher, day)
     assert meta.cover == str(film.with_suffix(".webp"))
