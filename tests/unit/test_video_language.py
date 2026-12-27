@@ -179,7 +179,7 @@ def test_book_takes_the_language_in_the_record_of_the_video(tmp_path, monkeypatc
     (book / "A lesson.mp4").write_bytes(b"film")
     monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path / "temp"))
     (tmp_path / "temp").mkdir()
-    db_file = xklb_database(tmp_path, monkeypatch, ["path", "webpath", "language"], (VIDEO, VIDEO, None))
+    db_file = xklb_database(tmp_path, monkeypatch, ["path", "webpath", "language", "size"], (VIDEO, VIDEO, None, None))
     handed = []
 
     def downloaded(args, env, **kwargs):

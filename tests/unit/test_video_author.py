@@ -106,7 +106,7 @@ def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch, record
     film.write_bytes(b"film")
     database = tmp_path / "xklb-metadata.db"
     with sqlite3.connect(database) as conn:
-        conn.execute("CREATE TABLE media (path TEXT, webpath TEXT)")
+        conn.execute("CREATE TABLE media (path TEXT, webpath TEXT, size INT)")
         conn.execute("INSERT INTO media VALUES (?, ?)", (str(film), VIDEO))
     conn.close()
     handed = {}
