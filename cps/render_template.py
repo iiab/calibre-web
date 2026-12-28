@@ -58,31 +58,36 @@ def get_sidebar_config(kwargs=None):
     else:
         content = 'conf' in kwargs
     sidebar = list()
-    sidebar.append({"glyph": "bi-book", "text": _('Books'), "link": 'web.index', "id": "new",
-                    "visibility": constants.SIDEBAR_RECENT, 'public': True, "page": "root",
+    sidebar.append({"glyph": "bi-collection", "text": _('All Media'), "link": 'web.index', "id": "new",
+                    "visibility": constants.SIDEBAR_RECENT, 'public': True, "page": "newest",
                     "show_text": _('Show recent books'), "config_show":False})
-    sidebar.append({"glyph": "bi-fire", "text": _('Hot Books'), "link": 'web.books_list', "id": "hot",
+    for page, glyph, text in (("videos", "bi-film", _('Videos')), ("audios", "bi-music-note-beamed", _('Audio')),
+                              ("images", "bi-image", _('Images')), ("books", "bi-book", _('Books'))):
+        sidebar.append({"glyph": glyph, "text": text, "link": 'web.books_list', "id": page,
+                        "visibility": constants.SIDEBAR_RECENT, 'public': True, "page": page,
+                        "show_text": text, "config_show": False})
+    sidebar.append({"glyph": "bi-fire", "text": _('Hot'), "link": 'web.books_list', "id": "hot",
                     "visibility": constants.SIDEBAR_HOT, 'public': True, "page": "hot",
                     "show_text": _('Show Hot Books'), "config_show": True})
     if current_user.role_admin():
-        sidebar.append({"glyph": "bi-download", "text": _('Downloaded Books'), "link": 'web.download_list',
+        sidebar.append({"glyph": "bi-download", "text": _('Downloads'), "link": 'web.download_list',
                         "id": "download", "visibility": constants.SIDEBAR_DOWNLOAD, 'public': (not current_user.is_anonymous),
                         "page": "download", "show_text": _('Show Downloaded Books'), "no_param":True,
                         "config_show": content})
     else:
-        sidebar.append({"glyph": "bi-download", "text": _('Downloaded Books'), "link": 'web.books_list',
+        sidebar.append({"glyph": "bi-download", "text": _('Downloads'), "link": 'web.books_list',
                         "id": "download", "visibility": constants.SIDEBAR_DOWNLOAD, 'public': (not current_user.is_anonymous),
                         "page": "download", "show_text": _('Show Downloaded Books'),
                         "config_show": content})
     sidebar.append(
-        {"glyph": "bi-star-fill", "text": _('Top Rated Books'), "link": 'web.books_list', "id": "rated",
+        {"glyph": "bi-star-fill", "text": _('Top Rated'), "link": 'web.books_list', "id": "rated",
          "visibility": constants.SIDEBAR_BEST_RATED, 'public': True, "page": "rated",
          "show_text": _('Show Top Rated Books'), "config_show": True})
-    sidebar.append({"glyph": "bi-eye", "text": _('Read Books'), "link": 'web.books_list', "id": "read",
+    sidebar.append({"glyph": "bi-eye", "text": _('Read'), "link": 'web.books_list', "id": "read",
                     "visibility": constants.SIDEBAR_READ_AND_UNREAD, 'public': (not current_user.is_anonymous),
                     "page": "read", "show_text": _('Show Read and Unread'), "config_show": content})
     sidebar.append(
-        {"glyph": "bi-eye-slash", "text": _('Unread Books'), "link": 'web.books_list', "id": "unread",
+        {"glyph": "bi-eye-slash", "text": _('Unread'), "link": 'web.books_list', "id": "unread",
          "visibility": constants.SIDEBAR_READ_AND_UNREAD, 'public': (not current_user.is_anonymous), "page": "unread",
          "show_text": _('Show unread'), "config_show": False})
     sidebar.append({"glyph": "bi-shuffle", "text": _('Discover'), "link": 'web.books_list', "id": "rand",
@@ -126,12 +131,12 @@ def get_sidebar_config(kwargs=None):
                 "url_kwargs": {'column_id': col.id},
             })
     sidebar.append(
-        {"glyph": "bi-folder2-open", "text": _('Archived Books'), "link": 'web.books_list', "id": "archived",
+        {"glyph": "bi-folder2-open", "text": _('Archived'), "link": 'web.books_list', "id": "archived",
          "visibility": constants.SIDEBAR_ARCHIVED, 'public': (not current_user.is_anonymous), "page": "archived",
          "show_text": _('Show Archived Books'), "config_show": content})
     if not simple:
         sidebar.append(
-            {"glyph": "bi-list-ul", "text": _('Books List'), "link": 'web.books_table', "id": "list",
+            {"glyph": "bi-list-ul", "text": _('List'), "link": 'web.books_table', "id": "list",
              "visibility": constants.SIDEBAR_LIST, 'public': (not current_user.is_anonymous),
              "show_text": _('Show Books List'), "config_show": content, "no_param":True})
     shelf_sizes_subquery = (ub.session.query(

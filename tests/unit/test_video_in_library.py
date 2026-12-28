@@ -185,7 +185,7 @@ class Course:
                 file.write_bytes(b"video" + self.subtitles)
         return SimpleNamespace(poll=lambda: 0, wait=lambda: 0)
 
-    def import_file(self, file):
+    def import_file(self, file, **reported):
         lesson, book_id = os.path.basename(file)[:-4], max(self.downloads.books) + 1
         path = f"Teacher/{lesson} ({book_id})"
         (self.library / path).mkdir(parents=True)
@@ -232,6 +232,7 @@ def course(session, downloads, tmp_path, monkeypatch):
     made = Course(session, downloads, library)
     monkeypatch.setattr(download.config, "config_calibre_dir", str(library), raising=False)
     monkeypatch.setattr(download, "process_open", made.lb_wrapper)
+    monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
     monkeypatch.setattr(editbooks, "move_mediafile", made.import_file)
     monkeypatch.setattr(metadata_extract, "_", lambda text, **values: text % values)
     monkeypatch.setattr(metadata_extract.WorkerThread, "add", lambda user, task: made.queue.append(task))

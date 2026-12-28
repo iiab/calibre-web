@@ -1,9 +1,9 @@
 {% import 'image.html' as image %}
 {% extends theme("layout.html") %}
 {% block body %}
-{% if current_user.show_detail_random() and page != "discover" %}
+{% if current_user.show_detail_random() and page != "discover" and random %}
 <div class="discover random-books caliblur-index">
-  <h2 class="random-books">{{_('Discover (Random Books)')}}</h2>
+  <h2 class="random-books">{{_('Discover')}}</h2>
   <div class="row display-flex">
    {% for entry in random %}
     <div class="col-sm-3 col-lg-2 col-6 book session" id="books_rand">
@@ -150,6 +150,8 @@
       </div>
     </div>
     {% endfor %}
+    {% elif page in ('videos', 'audios', 'images', 'books') %}
+    <p>{{_('No Results Found')}}</p>
   {% endif %}
   </div>
 </div>
