@@ -122,20 +122,15 @@
                                 <a target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=entry.audio_entries[0]) }}" id="listenbtn" class="btn btn-primary" role="button"><span class="bi bi-music-note-beamed"></span> {{ _('Listen in Browser') }} - {{ entry.audio_entries[0] }}</a>
                             {% endif %}
                         </div>
-                    {% elif entry.video_entries|length > 0 and current_user.role_viewer() %}
+                    {% endif %}
+                    {% if entry.video_entries|length > 0 and current_user.role_viewer() %}
                         <div class="btn-group" role="group">
                             {% if entry.video_entries|length > 1 %}
-                                <button id="listen-in-browser" type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                                <button id="watch-in-browser" type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
                                     <span class="bi bi-film"></span> {{ _('Watch in Browser') }}
                                     <span class="caret"></span>
                                 </button>
-                                <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
-                                    {% for format in entry.reader_list %}
-                                        <li><a class="dropdown-item" target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=format) }}">{{ format }}</a>
-                                        </li>
-                                    {% endfor %}
-                                </ul>
-                                <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
+                                <ul class="dropdown-menu" aria-labelledby="watch-in-browser">
 
                                     {% for format in entry.data %}
                                         {% if format.format|lower in entry.video_entries %}
@@ -146,23 +141,18 @@
                                     {% endfor %}
                                 </ul>
                             {% else %}
-                                <a target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=entry.video_entries[0]) }}" id="listenbtn" class="btn btn-primary" role="button"><span class="bi bi-film"></span> {{ _('Watch in Browser') }} - {{ entry.video_entries[0] }}</a>
+                                <a target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=entry.video_entries[0]) }}" id="watchbtn" class="btn btn-primary" role="button"><span class="bi bi-film"></span> {{ _('Watch in Browser') }} - {{ entry.video_entries[0] }}</a>
                             {% endif %}
                         </div>
-                    {% elif entry.image_entries|length > 0 and current_user.role_viewer() %}
+                    {% endif %}
+                    {% if entry.image_entries|length > 0 and current_user.role_viewer() %}
                         <div class="btn-group" role="group">
                             {% if entry.image_entries|length > 1 %}
-                                <button id="listen-in-browser" type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                                <button id="view-in-browser" type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
                                     <span class="bi bi-image"></span> {{ _('View in Browser') }}
                                     <span class="caret"></span>
                                 </button>
-                                <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
-                                    {% for format in entry.reader_list %}
-                                        <li><a class="dropdown-item" target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=format) }}">{{ format }}</a>
-                                        </li>
-                                    {% endfor %}
-                                </ul>
-                                <ul class="dropdown-menu" aria-labelledby="listen-in-browser">
+                                <ul class="dropdown-menu" aria-labelledby="view-in-browser">
 
                                     {% for format in entry.data %}
                                         {% if format.format|lower in entry.image_entries %}
@@ -173,7 +163,7 @@
                                     {% endfor %}
                                 </ul>
                             {% else %}
-                                <a target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=entry.image_entries[0]) }}" id="listenbtn" class="btn btn-primary" role="button"><span class="bi bi-image"></span> {{ _('View in Browser') }} - {{ entry.image_entries[0] }}</a>
+                                <a target="_blank" href="{{ url_for('web.read_book', book_id=entry.id, book_format=entry.image_entries[0]) }}" id="viewbtn" class="btn btn-primary" role="button"><span class="bi bi-image"></span> {{ _('View in Browser') }} - {{ entry.image_entries[0] }}</a>
                             {% endif %}
                         </div>
                     {% endif %}

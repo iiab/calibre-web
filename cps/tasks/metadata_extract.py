@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
-from subprocess import DEVNULL, STDOUT
+from subprocess import STDOUT
 from flask_babel import lazy_gettext as N_, gettext as _
 from markupsafe import Markup
 from cps import ub
@@ -165,26 +165,6 @@ class TaskMetadataExtract(ProcessTask):
         finally:
             ub_session.close()
 
-    def _add_upload_days(self, requested_urls, conn):
-        """Add the day each YouTube video came out, for its views per day. YouTube only says "2 years ago" in a list,
-        which xklb leaves out, so yt-dlp lists the same lists once more and turns it into a day"""
-        rows = conn.execute("SELECT m.path, p.path FROM media m JOIN playlists p ON p.id = m.playlists_id "
-                            "WHERE m.time_uploaded IS NULL AND p.extractor_key LIKE 'ydl_Youtube%'")
-        playlists = sorted({playlist for path, playlist in rows if path in requested_urls})
-        if not playlists:
-            return
-        # xklb reads no yt-dlp settings either, and stops at 20,000 videos
-        subprocess_args = ["yt-dlp", "--ignore-config", "--flat-playlist", "--playlist-end=20000",
-                           "--extractor-args=youtubetab:approximate_date", "--print=%(timestamp)d %(webpage_url)s",
-                           "--", *playlists]
-        with process_open(subprocess_args, env=lb_wrapper_env(), serr=DEVNULL, new_session=True) as p:
-            self.stop_on_cancel(p)
-            days = [line.strip().split(" ", 1) for line in p.stdout]
-        if p.returncode != 0:
-            log.warning("yt-dlp gave %s upload days for %s, then failed", len(days), self.media_url)
-        conn.executemany("UPDATE media SET time_uploaded = ? WHERE path = ? AND time_uploaded IS NULL",
-                         [day for day in days if day[0].isdigit()])
-
     def _calculate_views_per_day(self, requested_urls, conn):
         now = datetime.now(timezone.utc)
         for requested_url in requested_urls.keys():
@@ -281,9 +261,6 @@ class TaskMetadataExtract(ProcessTask):
             # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
             # day. So does a page that holds many videos without being a playlist.
             if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
-                self._add_upload_days(requested_urls, conn)
-                if self.was_cancelled():
-                    return
                 self._calculate_views_per_day(requested_urls, conn)
                 requested_urls = self._sort_and_limit_requested_urls(requested_urls)
             if self.is_playlist:
