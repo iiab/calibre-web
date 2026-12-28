@@ -84,7 +84,7 @@ def render_task_status(tasklist):
             # Hidden fields
             ret['task_id'] = task.id
             ret['stat'] = task.stat
-            ret['is_cancellable'] = task.is_cancellable
+            ret['is_cancellable'] = task.is_cancellable and not task.dead
             ret['error'] = task_text(task.error) if task.error else task.error
 
             rendered_tasklist.append(ret)

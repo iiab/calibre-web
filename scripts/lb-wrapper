@@ -139,7 +139,10 @@ fi
 # Update yt-dlp if necessary; nightly is considered more stable by the devs because sites change often
 # https://old.reddit.com/r/youtubedl/comments/1lncsh8/what_are_the_drawbacks_of_nightly_version_why_not/
 # Its output goes to the log, so a failed update never shows as the task's error.
-"$SCRIPT_DIR/yt-dlp-updater" >> "$LOG_FILE" 2>&1
+# Cancel in the Tasks view sends SIGTERM to this script and to all it has started.
+# An update ignores it and goes on to its end: half of one may leave no yt-dlp.
+# The next lb-wrapper waits for it (flock), since two would write the same files.
+(trap '' TERM; exec flock "$SCRIPT_DIR/yt-dlp-updater" "$SCRIPT_DIR/yt-dlp-updater") >> "$LOG_FILE" 2>&1
 
 if ! command -v "lb"; then
     log "Error" "xklb could not be found. Please install xklb and try again."

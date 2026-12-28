@@ -48,7 +48,8 @@ def run_calibredb(command, quotes=(), env=None, newlines=True):
         time.sleep(delay)
 
 
-def process_open(command, quotes=(), env=None, sout=subprocess.PIPE, serr=subprocess.PIPE, newlines=True):
+def process_open(command, quotes=(), env=None, sout=subprocess.PIPE, serr=subprocess.PIPE, newlines=True,
+                 new_session=False):
     # linux py3.x no encode and as list without quotes no empty element for parameters
     # windows py 3.x no encode and as string with quotes empty element for parameters is okay
     # separate handling for windows and linux
@@ -60,7 +61,8 @@ def process_open(command, quotes=(), env=None, sout=subprocess.PIPE, serr=subpro
     else:
         exc_command = [x for x in command]
 
-    return subprocess.Popen(exc_command, shell=False, stdout=sout, stderr=serr, universal_newlines=newlines, env=env) # nosec
+    return subprocess.Popen(exc_command, shell=False, stdout=sout, stderr=serr, universal_newlines=newlines, env=env,
+                            start_new_session=new_session) # nosec
 
 
 def process_wait(command, serr=subprocess.PIPE, pattern=""):

@@ -1996,11 +1996,11 @@ def import_ldap_users():
 
 @admi.route("/ajax/canceltask", methods=['POST'])
 @user_login_required
-@admin_required
 def cancel_task():
     task_id = request.get_json().get('task_id', None)
     worker = WorkerThread.get_instance()
-    worker.end_task(task_id)
+    # Everybody can cancel the tasks they see: an admin sees all of them, a user their own
+    worker.end_task(task_id, None if current_user.role_admin() else current_user.name)
     return ""
 
 

@@ -18,9 +18,7 @@
                 <th data-halign="right" data-align="right" data-field="runtime" data-sortable="true" data-sort-name="rt">{{_('Run Time')}}</th>
                 <th data-halign="right" data-align="right" data-field="starttime" data-sortable="true" data-sort-name="id">{{_('Start Time')}}</th>
                 <th data-halign="right" data-align="right" data-field="error" data-sortable="true">{{_('Message')}}</th>
-                {% if current_user.role_admin() %}
                 <th data-halign="right" data-align="right" data-formatter="TaskActions" data-switchable="false">{{_('Actions')}}</th>
-                {% endif %}
                 <th data-field="id" data-visible="false"></th>
                 <th data-field="rt" data-visible="false"></th>
             </tr>
@@ -31,7 +29,6 @@
 {% endblock %}
 {% block modal %}
 {{ delete_book(current_user.role_delete_books()) }}
-{% if current_user.role_admin() %}
 <div class="modal fade" id="cancelTaskModal" tabindex="-1" role="dialog" aria-labelledby="metaCancelTaskLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered" role="document">
     <div class="modal-content">
@@ -43,6 +40,7 @@
         <p class="mb-0">
           <span>{{_('This task will be cancelled. Any progress made by this task will be saved.')}}</span>
           <span>{{_('If this is a scheduled task, it will be re-ran during the next scheduled time.')}}</span>
+          <span>{{_('If this task started downloads, those that are not finished will be cancelled too.')}}</span>
         </p>
       </div>
       <div class="modal-footer">
@@ -52,7 +50,6 @@
     </div>
   </div>
 </div>
-{% endif %}
 {% endblock %}
 {% block js %}
 <script src="{{ url_for('static', filename='js/libs/bootstrap-table/bootstrap-table.min.js') }}"></script>

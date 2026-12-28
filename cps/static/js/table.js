@@ -1154,8 +1154,7 @@ function UserActions (value, row) {
 
 /* Function for cancelling tasks */
 function TaskActions (value, row) {
-    var cancellableStats = [0, 2];
-    if (row.task_id && row.is_cancellable && cancellableStats.includes(row.stat)) {
+    if (row.task_id && row.is_cancellable) {
         return [
             "<div class=\"danger task-cancel\" data-bs-toggle=\"modal\" data-bs-target=\"#cancelTaskModal\" data-task-id=\"" + row.task_id + "\" title=\"Cancel\">",
             "<i class=\"bi bi-x-circle\"></i>",
