@@ -667,7 +667,7 @@ def download(tmp_path, monkeypatch):
     return run
 
 
-# Four finished parts and one more line end the reading of the progress
+# What a script prints of a video that came, and one more line a second later
 PROGRESS_READ = "for part in 1 2 3 4; do echo 'downloading 100.0% 1.00MiB/s 1 bytes'; done\nsleep 1\necho 'a second try'\n"
 
 
@@ -707,7 +707,7 @@ def test_download_counts_its_run_time_until_the_script_ends(download, monkeypatc
     real_select = select.select
     monkeypatch.setattr(select, "select", look)
 
-    # the progress is read for a second, the rest takes three more
+    # its lines take a second, the rest takes three more
     assert download(PROGRESS_READ + "sleep 3\n", 20) is not None
     assert (ends[-1] - ends[0]).total_seconds() > 3
 

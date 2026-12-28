@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import select
@@ -20,11 +21,11 @@ from cps.services.worker import STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, ST
 from cps.subproc_wrapper import process_open
 from cps.tasks.process_task import ProcessTask
 from .. import logger
-from time import sleep
 from urllib.parse import urlsplit
 
 log = logger.create()
 
+SLOW_AFTER = 120  # seconds without a line from lb-wrapper
 VIDEO_EXTENSIONS = tuple("." + ext for ext in EXTENSIONS_VIDEO)
 DB_TIMEOUT = 30  # seconds to wait while another program holds the download database, as lb does
 # Two-letter codes ISO 639-1 has replaced, which sites still send
@@ -62,6 +63,47 @@ def format_duration(seconds):
     minutes, seconds = divmod(int(float(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+class VideoProgress:
+    """How much of a video has come, from 0 to 1, read from lb-wrapper's lines. A picture and a sound that come apart are
+    two files: yt-dlp gives the size of each before the first, then xklb says how much of each has come"""
+
+    def __init__(self):
+        self.done = 0
+        self.shares = []  # what part of the video each file is
+        self._expect_first_file()
+
+    def _expect_first_file(self):
+        self.file = -1
+        self.whole = True  # the last line said 100 %
+        self.bytes = math.inf  # what the last line said has come of its file
+
+    def read(self, line):
+        sizes = re.match(r"\[file sizes\] (\[.*\])$", line)
+        if sizes:
+            files = json.loads(sizes[1]) or [{}]  # none are listed when it is one file
+            sizes = [file.get("filesize") for file in files]
+            if not all(sizes):
+                sizes = [file.get("tbr") or 128 for file in files]  # a sound often comes without its bitrate
+            self.shares = [size / sum(sizes) for size in sizes]
+            self._expect_first_file()
+            return
+        progress = re.match(r"downloading\s+([\d.]+)%.*\s(\d+|None) bytes$", line)
+        if not progress or not self.shares:
+            return
+        part = float(progress[1]) / 100
+        came = math.inf if progress[2] == "None" else int(progress[2])  # None: all of it was there already
+        # Fewer bytes than before begin the next file once this one is whole. Until then its download began again
+        if came == math.inf or self.whole and came < self.bytes:
+            if self.file < 0:
+                self.done = 0  # a new try counts again, from what is there already
+            self.file = min(self.file + 1, len(self.shares) - 1)  # subtitles after the last file add nothing
+        elif self.whole and part < 1:
+            self.done = 0  # 100 % was a guess, of a file whose size the site does not give
+        self.whole = part == 1
+        self.bytes = came
+        self.done = max(self.done, sum(self.shares[:self.file]) + self.shares[self.file] * part)
 
 
 def read_video_record(record_file, media_url):
@@ -190,53 +232,39 @@ class TaskDownload(ProcessTask):
                                  new_session=True)
                 self.stop_on_cancel(p)
 
-                # Define the patterns for the subprocess output
-                # Equivalent Regex's: https://github.com/iiab/calibre-web/blob/8684ffb491244e15ab927dfb390114240e483eb3/scripts/lb-wrapper#L59-L60
-                pattern_progress = r"^downloading"
-                pattern_success = r"\[{}\]:".format(self.media_url)
-
-                complete_progress_cycle = 0
-
-                last_progress_time = datetime.now(timezone.utc)
-                timeout = 120  # seconds
-
-                self.message = Markup("Downloading {}...").format(self.media_url_link)
+                downloading = Markup("Downloading {}...").format(self.media_url_link)
                 if self.live_status == "was_live":
-                    self.message += f" (formerly live video, length/duration {self.duration})"
-                while p.poll() is None:
-                    self.end_time = datetime.now(timezone.utc)
-                    # Check if there's data available to read
-                    rlist, _, _ = select.select([p.stdout], [], [], 0.1)
-                    if rlist:
-                        line = p.stdout.readline()
-                        if line:
-                            if re.search(pattern_success, line) or complete_progress_cycle == 4:
-                                # 2024-01-10: 99% (a bit arbitrary) is explained here...
-                                # https://github.com/iiab/calibre-web/pull/88#issuecomment-1885916421
-                                self.progress = 0.99
-                                break
-                            elif re.search(pattern_progress, line):
-                                percentage = int(re.search(r'\d+', line).group())
-                                if percentage < 100:
-                                    self.progress = min(0.99, (complete_progress_cycle + (percentage / 100)) / 4)
-                                if percentage == 100:
-                                    complete_progress_cycle += 1
-                                    last_progress_time = datetime.now(timezone.utc)
-                    else:
-                        elapsed_time = (datetime.now(timezone.utc) - last_progress_time).total_seconds()
-                        if elapsed_time >= timeout:
-                            self.message = Markup("{} is taking longer than expected. It could be a stuck download due to unavailable fragments (<a href='https://github.com/yt-dlp/yt-dlp/issues/2137' target='_blank'>yt-dlp/yt-dlp#2137</a>) and/or an error in xklb's media_check. Please wait as we keep trying. See <a href='https://github.com/iiab/calibre-web/pull/223' target='_blank'>#223</a> for more info.").format(self.media_url_link)
-                    sleep(0.1)
+                    downloading += f" (formerly live video, length/duration {self.duration})"
+                self.message = downloading
+                progress = VideoProgress()
+                rest = b""
+                last_output = None  # lb-wrapper first updates yt-dlp, and says nothing meanwhile
 
-                # A second or third try may still be writing: read on until the script ends
+                # lb-wrapper may try up to three times: read on until it ends
                 while p.poll() is None:
                     self.end_time = datetime.now(timezone.utc)
-                    if select.select([p.stdout], [], [], 0.1)[0] and not p.stdout.readline():
+                    if not select.select([p.stdout], [], [], 0.1)[0]:
+                        if last_output and self.progress < 0.99 and (self.end_time - last_output).total_seconds() >= SLOW_AFTER:
+                            self.message = Markup("{} is taking longer than expected. It could be a stuck download due to unavailable fragments (<a href='https://github.com/yt-dlp/yt-dlp/issues/2137' target='_blank'>yt-dlp/yt-dlp#2137</a>) and/or an error in xklb's media_check. Please wait as we keep trying. See <a href='https://github.com/iiab/calibre-web/pull/223' target='_blank'>#223</a> for more info.").format(self.media_url_link)
+                        continue
+                    # All there is, since readline() would keep the lines after the first from select()
+                    output = os.read(p.stdout.fileno(), 65536)
+                    if not output:
                         break
+                    last_output = self.end_time
+                    self.message = downloading
+                    *lines, rest = (rest + output).split(b"\n")
+                    for line in lines:
+                        progress.read(line.decode(errors="replace"))
+                    # 2024-01-10: 99% (a bit arbitrary) is explained here...
+                    # https://github.com/iiab/calibre-web/pull/88#issuecomment-1885916421
+                    self.progress = min(0.99, progress.done)
+                    if not progress.done and 1e6 <= progress.bytes < math.inf:  # of an unknown size
+                        self.message = downloading + f" {progress.bytes // 1000000} MB so far"
                 p.wait()
                 self.refuse_cancel()  # from here on the video goes into the library
+                self.message = downloading
                 if self.was_cancelled():
-                    self.message = Markup("Downloading {}...").format(self.media_url_link)
                     return
 
                 # Database operations

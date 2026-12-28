@@ -36,7 +36,7 @@ wait
 touch '{box}/finished'
 """
 LAST = "trap 'sleep 0.7; exit' TERM; echo $$ >> '{box}/pids'; sleep 30 & wait\n"
-SAYS_PROGRESS = "echo 'downloading  12.0%    1.00MiB/s'"
+SAYS_PROGRESS = "echo '[file sizes] []'; echo 'downloading  12.0%    1.00MiB/s 120000 bytes'"
 SAYS_PLAYLIST = "echo '[download] Downloading playlist: Course'"
 
 # lb-wrapper tubeadd, for a playlist of four videos
@@ -137,7 +137,7 @@ touch '{box.path}/followed'
 
     assert task.stat == STAT_CANCELLED
     wait_until(queue_is_done)
-    assert (task.stat, task.error, task.progress) == (STAT_CANCELLED, None, 0.03)
+    assert (task.stat, task.error, task.progress) == (STAT_CANCELLED, None, 0.12)
     assert not (box.path / "finished").exists() and box.library == []
     # the last program took its time to end, and the next download waited for it
     assert (box.path / "followed").exists() and not (box.path / "met").exists()

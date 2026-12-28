@@ -18,7 +18,7 @@ from markupsafe import escape, Markup
 
 from flask import Blueprint, jsonify
 from .cw_login import current_user
-from flask_babel import gettext as _
+from flask_babel import gettext as _, ngettext
 from flask_babel import format_datetime
 from babel.units import format_unit
 
@@ -50,6 +50,7 @@ def get_tasks_status():
 # helper function to apply localize status information in tasklist entries
 def render_task_status(tasklist):
     rendered_tasklist = list()
+    ahead = 0  # tasks that run or wait, everyone's: they run one by one in this order
     for __, user, __, task, __ in tasklist:
         if user == current_user.name or current_user.role_admin():
             ret = {}
@@ -64,6 +65,8 @@ def render_task_status(tasklist):
             if isinstance(task.stat, int):
                 if task.stat == STAT_WAITING:
                     ret['status'] = _('Waiting')
+                    if ahead:
+                        ret['status'] += ', ' + ngettext('%(num)s task ahead', '%(num)s tasks ahead', ahead)
                 elif task.stat == STAT_FAIL:
                     ret['status'] = _('Failed')
                 elif task.stat == STAT_STARTED:
@@ -88,6 +91,9 @@ def render_task_status(tasklist):
             ret['error'] = task_text(task.error) if task.error else task.error
 
             rendered_tasklist.append(ret)
+
+        if task.stat in (STAT_WAITING, STAT_STARTED):
+            ahead += 1
 
     return rendered_tasklist
 
