@@ -44,7 +44,6 @@ class TaskMetadataExtract(CalibreTask):
         self.message = None
 
     def _execute_subprocess(self, subprocess_args):
-        self.extractor_error = None  # what the listing said is not the error of one of its videos
         try:
             # Both outputs come through one pipe, read to its end: lb-wrapper stops at a pipe that is full
             with process_open(subprocess_args, env=lb_wrapper_env(), serr=STDOUT) as p:
@@ -161,40 +160,22 @@ class TaskMetadataExtract(CalibreTask):
         finally:
             ub_session.close()
 
-    def _update_metadata(self, requested_urls):
-        failed_urls = []
-        subprocess_args_list = [[LB_WRAPPER, "tubeadd", requested_url] for requested_url in requested_urls.keys()]
-
-        for index, subprocess_args in enumerate(subprocess_args_list):
-            try:
-                p = self._execute_subprocess(subprocess_args)
-                if p is not None:
-                    self.progress = (index + 1) / len(subprocess_args_list)
-                else:
-                    failed_urls.append(subprocess_args[2])
-            except Exception as e:
-                log.error("An error occurred during updating the metadata of %s: %s", subprocess_args[2], e)
-                self._set_failure(f"{subprocess_args[2]} failed: {e}")
-                failed_urls.append(subprocess_args[2])
-
-        return {url: requested_urls[url] for url in requested_urls.keys()
-                if "shorts" not in url and url not in failed_urls}
-
     def _calculate_views_per_day(self, requested_urls, conn):
         now = datetime.now(timezone.utc)
         for requested_url in requested_urls.keys():
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
+                requested_urls[requested_url]["views"] = view_count or 0
                 time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
                 days_since_publish = max((now - time_uploaded).days, 1)
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except (TypeError, ValueError, sqlite3.Error) as e:
-                # A video its site refuses, or a site without view counts: it comes after the others
+                # A video listed without its views or its day comes after the others, the most watched first
                 log.warning("No views per day for %s: %s", requested_url, e)
                 requested_urls[requested_url]["views_per_day"] = 0
 
     def _sort_and_limit_requested_urls(self, requested_urls):
-        return dict(sorted(requested_urls.items(), key=lambda item: item[1]["views_per_day"], reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
+        return dict(sorted(requested_urls.items(), key=lambda item: (item[1]["views_per_day"], item[1].get("views", 0)), reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
 
     def _add_download_tasks_to_worker(self, requested_urls):
         playlist = list(requested_urls)
@@ -271,15 +252,8 @@ class TaskMetadataExtract(CalibreTask):
             if self.is_playlist:
                 self._create_shelf(conn)
             # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
-            # day, which takes a metadata lookup for every video it lists. So does a page that holds many videos
-            # without being a playlist.
+            # day. So does a page that holds many videos without being a playlist.
             if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
-                requested_urls = self._update_metadata(requested_urls)
-                if not requested_urls:
-                    if not self.error:
-                        self._set_failure(Markup("{} failed: No requested URLs could be processed.").format(self.media_url_link))
-                    self.stat = STAT_FAIL
-                    return
                 self._calculate_views_per_day(requested_urls, conn)
                 requested_urls = self._sort_and_limit_requested_urls(requested_urls)
             if self.is_playlist:

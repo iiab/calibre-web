@@ -32,13 +32,14 @@ class Site:
         self.stored_as = {}     # address: the address its playlist is stored under, or None for one without an id
         self.refused = []       # addresses that cannot be listed
         self.ids = {}           # name: its id, where that is not in its address
-        self.looked_up = []
+        self.listed = []        # what lb-wrapper was asked for
         self.keeps_texts = False
         self.gives_ids_again = False    # as a database made with sqlite-utils 3 does
         self.worker = SimpleNamespace(tasks=[])
 
     def lb_wrapper(self, task, args):
         address = args[2]
+        self.listed.append(address)
         with sqlite3.connect(self.database) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE)")
             conn.execute(f"CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY {'' if self.gives_ids_again else 'AUTOINCREMENT'}, playlists_id INTEGER, "
@@ -62,21 +63,16 @@ class Site:
                         conn.execute("INSERT OR IGNORE INTO playlists (path) VALUES (?)", (stored_as,))
                     self.add(conn, name, stored_as)
             else:
-                name = address.split("v=")[1]
-                self.add(conn, name, None)
-                self.looked_up.append(name)
-                if self.videos[name]:
-                    views, days = self.videos[name]
-                    uploaded = datetime.now(timezone.utc) - timedelta(days=days, hours=1)
-                    conn.execute("UPDATE media SET view_count = ?, time_uploaded = ? WHERE path = ?",
-                                 (views, int(uploaded.timestamp()), address))
+                self.add(conn, address.split("v=")[1], None)
         return object()
 
     def add(self, conn, name, playlist):
         # a video that is listed already keeps its row, and the row its place
         if not conn.execute("SELECT 1 FROM media WHERE path = ?", (url(name),)).fetchone():
-            row = conn.execute("INSERT INTO media (path, webpath, duration, extractor_id) VALUES (?, ?, 60, ?)",
-                               (url(name), url(name), self.ids.get(name, name)))
+            views, days = self.videos[name] or (None, None)
+            uploaded = None if days is None or playlist in self.pages else datetime.now(timezone.utc) - timedelta(days=days, hours=1)
+            row = conn.execute("INSERT INTO media (path, webpath, duration, extractor_id, view_count, time_uploaded) VALUES (?, ?, 60, ?, ?, ?)",
+                               (url(name), url(name), self.ids.get(name, name), views, uploaded and int(uploaded.timestamp())))
             if self.keeps_texts:
                 conn.execute("CREATE TABLE IF NOT EXISTS captions (media_id INTEGER, text TEXT)")
                 conn.execute("INSERT INTO captions VALUES (?, ?)", (row.lastrowid, name))
@@ -129,17 +125,17 @@ def site(tmp_path, monkeypatch):
 
 def test_playlist_within_the_limit_keeps_its_order(site):
     assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
-    assert site.looked_up == []
+    assert site.listed == [COURSE]
 
 
 def test_longer_playlist_keeps_the_most_watched_per_day(site):
     assert site.request(OTHER) == ["d", "b", "a"]
-    assert site.looked_up == ["a", "b", "c", "d"]
+    assert site.listed == [OTHER]
 
 
 def test_page_with_many_videos_keeps_to_the_limit(site):
     site.pages.append(OTHER)
-    assert site.request(OTHER) == ["d", "b", "a"]
+    assert site.request(OTHER) == ["c", "b", "d"]  # the most watched, since a page gives no days
 
 
 def test_refused_video_of_a_longer_playlist_comes_last(site):
