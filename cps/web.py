@@ -61,6 +61,7 @@ from .services.worker import WorkerThread
 from .tasks_status import render_task_status
 from .usermanagement import user_login_required
 from .string_helper import strip_whitespaces
+from .media_context import get_media_db_filter
 
 
 feature_support = {
@@ -477,6 +478,14 @@ def render_books_list(data, sort_param, book_id, page):
         return render_language_books(page, book_id, order)
     elif data == "archived":
         return render_archived_books(page, order)
+    elif data == "videos":
+        return render_media_books(page, "video", order)
+    elif data == "audios":
+        return render_media_books(page, "audio", order)
+    elif data == "images":
+        return render_media_books(page, "image", order)
+    elif data == "books":
+        return render_media_books(page, "book", order)
     elif data == "search":
         term = request.args.get('query', None)
         offset = int(int(config.config_books_per_page) * (page - 1))
@@ -493,7 +502,7 @@ def render_books_list(data, sort_param, book_id, page):
                                                                 db.Books.id == db.books_series_link.c.book,
                                                                 db.Series)
         return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
-                                     title=_("Books"), page=website, order=order[1])
+                                     title=_("All Media"), page=website, order=order[1])
 
 
 def render_rated_books(page, book_id, order):
@@ -508,7 +517,7 @@ def render_rated_books(page, book_id, order):
                                                                 db.Series)
 
         return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
-                                     id=book_id, title=_("Top Rated Books"), page="rated", order=order[1])
+                                     id=book_id, title=_("Top Rated"), page="rated", order=order[1])
     else:
         abort(404)
 
@@ -535,9 +544,31 @@ def render_discover_books(book_id):
                                                             config_read_column=config.config_read_column)
         pagination = Pagination(1, config.config_books_per_page, config.config_books_per_page)
         return render_title_template('index.html', random=false(), entries=entries, pagination=pagination, id=book_id,
-                                     title=_("Discover (Random Books)"), page="discover")
+                                     title=_("Discover"), page="discover")
     else:
         abort(404)
+
+
+def render_media_books(page, media_type, order):
+    media_filter = get_media_db_filter(db, media_type)
+    entries, random, pagination = calibre_db.fill_indexpage(page, 0, db.Books, media_filter, order[0],
+                                                            True, config.config_read_column,
+                                                            db.books_series_link,
+                                                            db.Books.id == db.books_series_link.c.book,
+                                                            db.Series)
+    if current_user.show_detail_random():
+        # the random row above the list holds this kind too
+        random = (calibre_db.generate_linked_query(config.config_read_column, db.Books)
+                  .filter(media_filter).filter(calibre_db.common_filters())
+                  .order_by(func.random()).limit(config.config_random_books).all())
+    title_map = {
+        "video": _("Videos"),
+        "audio": _("Audio"),
+        "image": _("Images"),
+        "book": _("Books")
+    }
+    return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
+                                 title=title_map[media_type], page=f"{media_type}s", order=order[1])
 
 
 def render_hot_books(page, order):
@@ -571,7 +602,7 @@ def render_hot_books(page, order):
         num_books = entries.__len__()
         pagination = Pagination(page, config.config_books_per_page, num_books)
         return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
-                                     title=_("Hot Books (Most Downloaded)"), page="hot", order=order[1])
+                                     title=_("Hot (Most Downloaded)"), page="hot", order=order[1])
     else:
         abort(404)
 
@@ -914,10 +945,10 @@ def render_read_books(page, are_read, as_xml=False, order=None):
         return entries, pagination
     else:
         if are_read:
-            name = _('Read Books') + ' (' + str(pagination.total_count) + ')'
+            name = _('Read') + ' (' + str(pagination.total_count) + ')'
             page_name = "read"
         else:
-            name = _('Unread Books') + ' (' + str(pagination.total_count) + ')'
+            name = _('Unread') + ' (' + str(pagination.total_count) + ')'
             page_name = "unread"
         return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
                                      title=name, page=page_name, order=order[1])
@@ -940,7 +971,7 @@ def render_archived_books(page, sort_param):
                                                                                 True,
                                                                                 True, config.config_read_column)
 
-    name = _('Archived Books') + ' (' + str(len(entries)) + ')'
+    name = _('Archived') + ' (' + str(len(entries)) + ')'
     page_name = "archived"
     return render_title_template('index.html', random=random, entries=entries, pagination=pagination,
                                  title=name, page=page_name, order=sort_param[1])
@@ -963,7 +994,7 @@ def books_list(data, sort_param, book_id, page):
 
 # Limit number of routes to avoid redirects
 data =["rated", "discover", "unread", "read", "hot", "download", "author", "publisher", "series", "ratings", "formats",
-       "category", "language", "archived", "search", "advsearch", "newest"]
+       "category", "language", "archived", "search", "advsearch", "newest", "videos", "audios", "images", "books"]
 for d in data:
     web.add_url_rule('/{}/<sort_param>'.format(d), view_func=books_list, defaults={'page': 1, 'book_id': 1, "data": d})
     web.add_url_rule('/{}/<sort_param>/'.format(d), view_func=books_list, defaults={'page': 1, 'book_id': 1, "data": d})
@@ -976,7 +1007,7 @@ for d in data:
 def books_table():
     visibility = current_user.view_settings.get('table', {})
     cc = calibre_db.get_cc_columns(config, filter_config_custom_read=True)
-    return render_title_template('book_table.html', title=_("Books List"), cc=cc, page="book_table",
+    return render_title_template('book_table.html', title=_("List"), cc=cc, page="book_table",
                                  visibility=visibility)
 
 

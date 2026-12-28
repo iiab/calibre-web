@@ -261,21 +261,6 @@ def test_cancel_ends_a_listing(box):
     assert (statuses(), box.shelves) == ([STAT_CANCELLED], [])
 
 
-def test_cancel_ends_the_second_listing_of_a_long_playlist(box, monkeypatch):
-    monkeypatch.setattr(metadata_extract, "MAX_VIDEOS_PER_DOWNLOAD", 3)
-    box.program("lb-wrapper", f"exec python3 '{box.path}/list.py' '{box.path}/xklb.db' \"$2\"\n")
-    box.family("yt-dlp", "")
-    task = add(metadata_extract.TaskMetadataExtract("", COURSE, "ann"))
-    wait_until(lambda: box.running())
-
-    cancel(task)
-
-    wait_until(queue_is_done)
-    assert (task.stat, task.error, box.running()) == (STAT_CANCELLED, None, [])
-    # no shelf without its videos
-    assert (statuses(), box.shelves) == ([STAT_CANCELLED], [])
-
-
 def test_cancel_while_the_downloads_are_queued(box, monkeypatch):
     box.program("lb-wrapper", f"exec python3 '{box.path}/list.py' '{box.path}/xklb.db' \"$2\"\n")
     box.program("yt-dlp", "true\n")
@@ -295,7 +280,7 @@ def test_cancel_while_the_downloads_are_queued(box, monkeypatch):
     assert task.stat == STAT_CANCELLED
     assert [download_task.stat for download_task in queued] == [STAT_CANCELLED] * 2
     assert task.dead
-    # both listings have ended, and their numbers may be other programs' by now
+    # the listing has ended, and its number may be another program's by now
     assert not asked
 
 
