@@ -1,0 +1,42 @@
+# The words that only this version of Calibre-Web has.
+# scripts/update-translations keeps this file in step with the code.
+msgid ""
+msgstr ""
+"Project-Id-Version: Calibre-Web on IIAB 1\n"
+"Report-Msgid-Bugs-To: https://github.com/iiab/calibre-web/issues\n"
+"POT-Creation-Date: 2026-12-28 02:53+0100\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: it\n"
+"Language-Team: it <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+msgid "Hot"
+msgstr "Libri hot"
+
+msgid "Hot (Most Downloaded)"
+msgstr "Libri hot (i più scaricati)"
+
+msgid "Metadata Fetch"
+msgstr "Recupera i metadati"
+
+msgid "Name"
+msgstr "Nome"
+
+#, python-format
+msgid "Read status could not set: %(error)s"
+msgstr "Impossibile impostare lo stato di lettura: %(error)s"
+
+msgid "Top Rated"
+msgstr "Libri più votati"
+
+msgid "Type"
+msgstr "Tipo"
+
+msgid "Unread"
+msgstr "Libri da leggere"
+
