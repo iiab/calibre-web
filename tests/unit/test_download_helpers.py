@@ -40,15 +40,10 @@ def test_calibre_export_removes_partial_output_on_failure(tmp_path, monkeypatch)
 
 def test_kepubify_removes_partial_output_on_failure(tmp_path, monkeypatch):
     output = tmp_path / "export.kepub"
-    query = SimpleNamespace(
-        filter=lambda *args: query,
-        order_by=lambda *args: query,
-        all=list,
-    )
     monkeypatch.setattr(
         helper,
         "calibre_db",
-        SimpleNamespace(session=SimpleNamespace(query=lambda *args: query)),
+        SimpleNamespace(get_all_cc_columns=list),
     )
     monkeypatch.setattr(helper, "get_content_opf", lambda path: ("tree", "content.opf"))
     monkeypatch.setattr(helper, "create_new_metadata_backup", lambda *args, **kwargs: "package")
