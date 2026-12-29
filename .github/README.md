@@ -113,7 +113,20 @@ Make sure to replace user_running_calibre-web with the correct username.
 
 8. Finally, run calibre-web
 
-If the user running Calibre-Web can't write to the `scripts` folder, first choose another place to record yt-dlp's updates. Otherwise yt-dlp is never updated, and sooner or later YouTube downloads stop working:
+```bash
+nohup python3 cps.py &
+```
+
+Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. A video is asked for at 480p, which means the largest picture size its site offers up to 480p, or the smallest above that, and in H.264 where the site has that size in H.264. Files that Calibre-Web takes (MP4, WebM and MKV) come before any other kind, whatever their size. When YouTube refuses a video and a web archive has a copy, `lb` takes the copy. For another size, set `VIDEO_RESOLUTION`, for example to `720`. To add yt-dlp options, set `YT_DLP_EXTRA_OPTIONS`, for example to `--limit-rate=1M`, each in its long form with `=` before its value. To change the script itself, set `LB_WRAPPER` to a copy of `scripts/lb-wrapper` under another name in the same folder, made again after each upgrade. See [yt-dlp Updates](#yt-dlp-updates) if the user running Calibre-Web cannot write to the `scripts` folder.
+
+9. Open your favorite browser to localhost:8083. You should see the Internet-in-a-Box branded Calibre-Web running. Login with:
+
+- Username: admin
+- Password: changeme
+
+## yt-dlp Updates
+
+At most every 36 hours, a video download updates yt-dlp to its latest nightly release. By default, Calibre-Web records the update timestamp in `scripts/stamp-yt-dlp-update.timer`. If the user running Calibre-Web cannot write to the `scripts` folder, set `YT_DLP_UPDATE_TIMESTAMP_FILE` to a writable location before starting Calibre-Web:
 
 ```bash
 sudo mkdir -p /var/lib/calibre-web
@@ -121,18 +134,7 @@ sudo chown user_running_calibre-web /var/lib/calibre-web
 export YT_DLP_UPDATE_TIMESTAMP_FILE=/var/lib/calibre-web/stamp-yt-dlp-update.timer
 ```
 
-Then start it:
-
-```bash
-nohup python3 cps.py &
-```
-
-Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. A video is asked for at 480p, which means the largest picture size its site offers up to 480p, or the smallest above that, and in H.264 where the site has that size in H.264. Files that Calibre-Web takes (MP4, WebM and MKV) come before any other kind, whatever their size. When YouTube refuses a video and a web archive has a copy, `lb` takes the copy. For another size, set `VIDEO_RESOLUTION`, for example to `720`. To add yt-dlp options, set `YT_DLP_EXTRA_OPTIONS`, for example to `--limit-rate=1M`, each in its long form with `=` before its value. To change the script itself, set `LB_WRAPPER` to a copy of `scripts/lb-wrapper` under another name in the same folder, made again after each upgrade. At most every 36 hours, a download first updates yt-dlp to its latest nightly release. Set `YT_DLP_UPDATE_TIMESTAMP_FILE` to keep its timestamp outside the `scripts` folder (as IIAB does with `/var/lib/calibre-web/stamp-yt-dlp-update.timer`); otherwise the timestamp is `scripts/stamp-yt-dlp-update.timer`, so Calibre-Web must be able to write to the `scripts` folder.
-
-9. Open your favorite browser to localhost:8083. You should see the Internet-in-a-Box branded Calibre-Web running. Login with:
-
-- Username: admin
-- Password: changeme
+IIAB configures this automatically, so no setup is needed for IIAB installations.
 
 ## Requirements
 
