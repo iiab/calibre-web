@@ -2,7 +2,9 @@
 # Uses a timestamp file to prevent checking updates too frequently
 
 SCRIPT_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-TIMESTAMP_FILE="$SCRIPT_DIR/stamp-yt-dlp-update.timer"
+# Keep the timestamp outside the checkout when set, e.g. in the service's
+# writable state directory.
+TIMESTAMP_FILE="${YT_DLP_UPDATE_TIMESTAMP_FILE:-$SCRIPT_DIR/stamp-yt-dlp-update.timer}"
 THRESHOLD_HOURS=36
 
 THRESHOLD_SECONDS=$((THRESHOLD_HOURS * 3600))
@@ -39,11 +41,9 @@ elif [ "$NEEDS_UPDATE" -eq 1 ]; then
     # is a date, and a nightly may need a newer one.  A nightly is installed only
     # once, so pip doesn't cache it.
     LB_PYTHON=$(dirname "$(readlink -f "$(command -v lb || echo /nonexistent)")")/python3
-    "$LB_PYTHON" -m pip install --upgrade --no-cache-dir --retries 1 \
+    if "$LB_PYTHON" -m pip install --upgrade --no-cache-dir --retries 1 \
         -c <(grep -sv '^certifi' "$SCRIPT_DIR/../requirements.txt") \
-        'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs
-
-    if [ $? -eq 0 ]; then
+        'yt-dlp[default,curl-cffi]>=0.0.dev0' yt-dlp-ejs; then
         touch "$TIMESTAMP_FILE"
         echo "Update successful. New timestamp recorded."
     else
