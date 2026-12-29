@@ -63,6 +63,7 @@ from .tasks_status import render_task_status
 from .usermanagement import user_login_required
 from .string_helper import strip_whitespaces
 from .media_context import get_media_db_filter
+from . import video_page
 
 
 feature_support = {
@@ -1449,6 +1450,9 @@ def serve_book(book_id, book_format, anyname):
             except FileNotFoundError:
                 log.error("File Not Found")
                 return "File Not Found"
+        if book_format.lower() in constants.EXTENSIONS_VIDEO:
+            video = video_page.find_file(os.path.join(config.get_book_path(), book.path), data.name, book_format.lower())
+            return video_page.send_file(video) if video else abort(404)
         headers = Headers()
         if not range_header:
             headers['Accept-Ranges'] = 'bytes'
@@ -1899,33 +1903,19 @@ def read_book(book_id, book_format):
                     return redirect(url_for("web.index"))
                 data = calibre_db.get_book_format(book_id, fileExt.upper())
                 folder = os.path.join(config.get_book_path(), book.path)
-                absolute_video_file_path = None
-                if data and os.path.isdir(folder):
-                    expected_name = (data.name + "." + fileExt).lower()
-                    for file_in_dir in os.listdir(folder):
-                        if file_in_dir.lower() == expected_name:
-                            absolute_video_file_path = os.path.join(folder, file_in_dir)
-                            break
-                    if not absolute_video_file_path:
-                        matching_files = [
-                            file_in_dir for file_in_dir in os.listdir(folder)
-                            if os.path.isfile(os.path.join(folder, file_in_dir))
-                            and os.path.splitext(file_in_dir)[1].lower() == "." + fileExt
-                        ]
-                        if len(matching_files) == 1:
-                            absolute_video_file_path = os.path.join(folder, matching_files[0])
-
-                if not absolute_video_file_path:
+                video = video_page.find_file(folder, data.name, fileExt) if data else None
+                if not video:
                     log.error(f"No {fileExt} file found for book {book_id} in {book.path}")
                     flash(_("Oops! Selected book is unavailable. File does not exist or is not accessible"),
                           category="error")
                     return redirect(url_for("web.index"))
-
-                content_type = mimetypes.guess_type(absolute_video_file_path)[0] or f"video/{fileExt}"
-                response = make_response(send_from_directory(folder, os.path.basename(absolute_video_file_path),
-                                                             mimetype=content_type))
-                # Stop nginx from buffering the whole video into its own temp files while it plays
-                response.headers["X-Accel-Buffering"] = "no"
+                # a browser that opens a link names HTML first. A player or a download tool gets the video itself
+                if "text/html" in request.headers.get("Accept", ""):
+                    response = make_response(render_title_template('watch.html', entry=book, title=book.title,
+                                                                   videoformat=fileExt))
+                else:
+                    response = video_page.send_file(video)
+                response.headers.add("Vary", "Accept")
                 return response
         for fileExt in ["cbr", "cbt", "cbz"]:
             if book_format.lower() == fileExt:
@@ -1942,6 +1932,52 @@ def read_book(book_id, book_format):
         flash(_("Oops! Selected book is unavailable. File does not exist or is not accessible"),
               category="error")
         return redirect(url_for("web.index"))
+
+
+def find_video(book_id, book_format):
+    """The path of a video this visitor may see. Leads to "not found" for all else."""
+    book = calibre_db.get_filtered_book(book_id)
+    data = calibre_db.get_book_format(book_id, book_format.upper()) if book else None
+    if not data or book_format.lower() not in constants.EXTENSIONS_VIDEO or config.config_use_google_drive:
+        abort(404)
+    return (video_page.find_file(os.path.join(config.get_book_path(), book.path), data.name, book_format.lower())
+            or abort(404))
+
+
+@web.errorhandler(video_page.Busy)
+def ask_again(__):
+    return "", 503, {"Retry-After": "3"}
+
+
+@web.route("/subtitles/<int:book_id>/<book_format>")
+@login_required_if_no_ano
+@viewer_required
+def video_subtitles(book_id, book_format):
+    """The subtitles of a video. Its page asks for them once it is open, since a slow machine needs a while."""
+    shown = video_page.shown(find_video(book_id, book_format), get_locale())
+    for track in shown["tracks"]:
+        track["src"] = url_for("web.video_subtitle", book_id=book_id, book_format=book_format, key=track.pop("key"))
+    return jsonify(shown)
+
+
+@web.route("/subtitles/<int:book_id>/<book_format>/<key>")
+@login_required_if_no_ano
+@viewer_required
+def video_subtitle(book_id, book_format, key):
+    """One of them as WebVTT. The browser asks for it when the viewer turns it on."""
+    file = video_page.subtitle_file(find_video(book_id, book_format), key) or abort(404)
+    response = make_response()
+    response.mimetype = "text/vtt"
+    response.set_etag(video_page.etag(file))
+    # kept by the browser, which asks each time whether the file has changed
+    response.headers["Cache-Control"] = "private, no-cache"
+    response.make_conditional(request)
+    if response.status_code != 304:
+        text_track = video_page.webvtt(file, key)
+        if text_track is None:
+            abort(404)
+        response.set_data(text_track)
+    return response
 
 
 @web.route("/book/<int:book_id>")
