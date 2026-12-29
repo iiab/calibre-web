@@ -50,6 +50,7 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 4. **Configure Calibre Database**: In the admin interface, set the `Location of Calibre database` to the path of the folder containing your Calibre library (where `metadata.db` is located) and click "Save".
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/iiab/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#ui-configuration) guides.
+7. **Video Downloads**: YouTube changes often, so Calibre-Web updates its downloader (yt-dlp) by itself when you download a video, at most every 36 hours. With IIAB, there is nothing to set up. If downloads stop working, look at the end of `/var/log/calibre-web/xklb.log` (or `/var/log/xklb.log` on older installs).
 
 ## Setup for IIAB-less Calibre-Web
 
@@ -111,6 +112,16 @@ sudo chown user_running_calibre-web /var/log/xklb.log
 Make sure to replace user_running_calibre-web with the correct username.
 
 8. Finally, run calibre-web
+
+If the user running Calibre-Web can't write to the `scripts` folder, first choose another place to record yt-dlp's updates. Otherwise yt-dlp is never updated, and sooner or later YouTube downloads stop working:
+
+```bash
+sudo mkdir -p /var/lib/calibre-web
+sudo chown user_running_calibre-web /var/lib/calibre-web
+export YT_DLP_UPDATE_TIMESTAMP_FILE=/var/lib/calibre-web/stamp-yt-dlp-update.timer
+```
+
+Then start it:
 
 ```bash
 nohup python3 cps.py &
