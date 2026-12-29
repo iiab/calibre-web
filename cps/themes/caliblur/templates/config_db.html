@@ -1,9 +1,4 @@
 {% extends theme("layout.html") %}
-{% block flash %}
-<div id="spinning_success" class="row text-center" style="display:none;">
-    <div class="alert alert-info"><div class="spinner-border text-white" role="status" aria-hidden="true"></div></div>
-</div>
-{% endblock %}
 {% block body %}
 <div class="discover">
   <h2>{{ title }}</h2>
@@ -11,19 +6,8 @@
   <div class="col-md-10 col-lg-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label for="config_calibre_dir">{{ _('Location of Calibre Database') }}</label>
-    <div class="form-group required input-group">
-      <input type="text" class="form-control" id="config_calibre_dir" name="config_calibre_dir" value="{% if config.config_calibre_dir != None %}{{ config.config_calibre_dir }}{% endif %}" autocomplete="off">
-      <button type="button" data-bs-toggle="modal" id="calibre_modal_path" data-link="config_calibre_dir" data-filefilter="metadata.db" data-bs-target="#fileModal" class="btn btn-outline-secondary"><i class="bi bi-folder2-open"></i></button>
-    </div>
-    <div class="form-group required">
-      <input type="checkbox" id="config_calibre_split" name="config_calibre_split" data-control="split_settings" data-t ="{{ config.config_calibre_split_dir }}" {% if config.config_calibre_split %}checked{% endif %}>
-      <label for="config_calibre_split">{{ _('Separate Book Files from Library') }}</label>
-    </div>
-    <div data-related="split_settings">
-      <div class="form-group required input-group">
-        <input type="text" class="form-control" id="config_calibre_split_dir" name="config_calibre_split_dir" value="{% if config.config_calibre_split_dir != None %}{{ config.config_calibre_split_dir }}{% endif %}" autocomplete="off">
-        <button type="button" data-bs-toggle="modal" id="calibre_modal_split_path" data-link="config_calibre_split_dir" data-filefilter="" data-bs-target="#fileModal" class="btn btn-outline-secondary"><i class="bi bi-folder2-open"></i></button>
-      </div>
+    <div class="form-group required mb-3">
+      <input type="text" class="form-control" id="config_calibre_dir" value="{% if config.config_calibre_dir != None %}{{ config.config_calibre_dir }}{% endif %}" readonly disabled>
     </div>
     {% if feature_support['gdrive'] %}
       <div class="form-group required">
@@ -66,22 +50,5 @@
     </div>
   </div>
 </form>
-</div>
-
-{% endblock %}
-{% block modal %}
-{{ filechooser_modal() }}
-{{ change_confirm_modal() }}
-<div id="InvalidDialog" class="modal fade" role="dialog">
-  <div class="modal-dialog modal-sm">
-    <div class="modal-content">
-      <div class="modal-header bg-info"></div>
-      <div class="modal-body text-center">
-        <p>{{ _('New db location is invalid, please enter valid path') }}</p>
-        <p></p>
-        <button type="button" class="btn btn-outline-secondary" id="invalid_confirm" data-bs-dismiss="modal">{{ _('OK') }}</button>
-      </div>
-    </div>
-  </div>
 </div>
 {% endblock %}

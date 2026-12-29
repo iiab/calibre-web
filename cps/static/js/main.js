@@ -925,39 +925,6 @@ $(function() {
     $(this).parent().find(".glyphicon-minus").removeClass("glyphicon-minus").addClass("glyphicon-plus");
     });
 
-    function changeDbSettings() {
-        $("#db_submit").closest('form').submit();
-    }
-
-    $("#db_submit").click(function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.blur();
-        $.ajax({
-            method:"post",
-            dataType: "json",
-            url: getPath() + "/ajax/simulatedbchange",
-            data: {config_calibre_dir: $("#config_calibre_dir").val(), csrf_token: $("input[name='csrf_token']").val()},
-            success: function success(data) {
-                if ( !data.valid ) {
-                    $("#InvalidDialog").modal('show');
-                }
-                else{
-                    if ( data.change ) {
-                        confirmDialog(
-                            "db_submit",
-                            "GeneralChangeModal",
-                            0,
-                            changeDbSettings
-                        );
-                    } else {
-                    changeDbSettings();
-                   }
-                }
-            }
-        });
-    });
-
     $("#config_submit").click(function(e) {
         e.preventDefault();
         e.stopPropagation();
