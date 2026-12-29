@@ -151,15 +151,16 @@ def test_deleted_shelf_is_not_mistaken_for_the_next_one(session, downloads):
     assert request_shelf(downloads, PLAYLIST, "Course") == (shelf_id + 1, "Course")
 
 
-def test_item_named_after_shorts_stays_known(downloads):
-    item = "/library/A/Sewing shorts (8)/film.mp4"
-    listed = "https://www.youtube.com/shorts/x"
+def test_short_in_the_library_is_known_when_its_channel_lists_it(session, downloads):
+    others = ["/library/A/Sewing shorts (9)/film.mp4", "https://example.org/shorts/how-to-sew-shorts"]
     with sqlite3.connect(downloads.database) as conn:
-        conn.executemany("INSERT INTO media (path) VALUES (?)", [(item,), (listed,)])
-        metadata_extract.TaskMetadataExtract("", PLAYLIST, "Admin")._remove_shorts_from_db(conn)
-        left = [path for path, in conn.execute("SELECT path FROM media")]
-    assert item in left
-    assert listed not in left
+        conn.execute("DELETE FROM media WHERE path = ?", (VIDEO,))
+        conn.executemany("INSERT INTO media (path, webpath) VALUES (?, ?)", [("https://www.youtube.com/shorts/abc",) * 2] + [(path, path) for path in others])
+        metadata_extract.TaskMetadataExtract("", PLAYLIST, "Admin")._give_shorts_a_video_address(conn)
+        assert conn.execute("SELECT path, webpath FROM media WHERE id > 3 ORDER BY id").fetchall() == [(VIDEO, VIDEO)] + [(path, path) for path in others]
+
+    assert download.TaskDownload("", VIDEO, "Admin", None, None, None)._already_in_library()
+    assert pending(downloads.database) == others[1:]
 
 
 class Course:

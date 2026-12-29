@@ -32,6 +32,8 @@ class Site:
         self.stored_as = {}     # address: the address its playlist is stored under, or None for one without an id
         self.refused = []       # addresses that cannot be listed
         self.ids = {}           # name: its id, where that is not in its address
+        self.shorts = []        # names that a channel or a playlist of Shorts lists at an address of their own, without a length
+        self.private = []       # names listed without a length because nobody can see them
         self.listed = []        # what lb-wrapper was asked for
         self.keeps_texts = False
         self.gives_ids_again = False    # as a database made with sqlite-utils 3 does
@@ -68,16 +70,18 @@ class Site:
 
     def add(self, conn, name, playlist):
         # a video that is listed already keeps its row, and the row its place
-        if not conn.execute("SELECT 1 FROM media WHERE path = ?", (url(name),)).fetchone():
+        address = f"https://www.youtube.com/shorts/{name}" if playlist and name in self.shorts else url(name)
+        length = None if playlist and name in self.shorts + self.private else 60
+        if not conn.execute("SELECT 1 FROM media WHERE path = ?", (address,)).fetchone():
             views, days = self.videos[name] or (None, None)
             uploaded = None if days is None or playlist in self.pages else datetime.now(timezone.utc) - timedelta(days=days, hours=1)
-            row = conn.execute("INSERT INTO media (path, webpath, duration, extractor_id, view_count, time_uploaded) VALUES (?, ?, 60, ?, ?, ?)",
-                               (url(name), url(name), self.ids.get(name, name), views, uploaded and int(uploaded.timestamp())))
+            row = conn.execute("INSERT INTO media (path, webpath, duration, extractor_id, view_count, time_uploaded) VALUES (?, ?, ?, ?, ?, ?)",
+                               (address, address, length, self.ids.get(name, name), views, uploaded and int(uploaded.timestamp())))
             if self.keeps_texts:
                 conn.execute("CREATE TABLE IF NOT EXISTS captions (media_id INTEGER, text TEXT)")
                 conn.execute("INSERT INTO captions VALUES (?, ?)", (row.lastrowid, name))
         if playlist:
-            conn.execute("UPDATE media SET playlists_id = (SELECT id FROM playlists WHERE path = ?) WHERE path = ?", (playlist, url(name)))
+            conn.execute("UPDATE media SET playlists_id = (SELECT id FROM playlists WHERE path = ?) WHERE path = ?", (playlist, address))
 
     def request(self, address):
         """The videos the request sends to the download queue, in order"""
@@ -148,6 +152,75 @@ def test_video_dated_in_the_future_comes_before_a_refused_one(site):
     assert site.request(OTHER) == ["c", "b", "a"]
 
 
+def test_shorts_come_in_like_other_videos(site):
+    site.playlists[COURSE] = ["short-1", "lesson-1", "short-2"]
+    site.videos.update({"short-1": None, "short-2": None})
+    site.shorts = ["short-1", "short-2"]
+    assert site.request(COURSE) == ["short-1", "lesson-1", "short-2"]
+    assert [item.task.duration for item in site.worker.tasks] == ["unknown", "00:01:00", "unknown"]
+    assert site.pending() == ["short-1", "lesson-1", "short-2"]
+
+
+@pytest.mark.parametrize("videos, length", [
+    (["lesson-1", "lesson-2"], "00:02:00"),
+    (["lesson-1", "short-1"], "00:01:00 without the Shorts"),
+    (["short-1", "short-2"], "unknown"),
+])
+def test_row_says_how_long_the_videos_are(site, videos, length):
+    site.playlists[COURSE] = videos
+    site.shorts = ["short-1", "short-2"]
+    site.videos.update({"short-1": None, "short-2": None})
+    task = metadata_extract.TaskMetadataExtract("", COURSE, "Admin")
+    task.run(site.worker)
+    assert f"Number of Videos: 2/2<br>Total Duration: {length}<br><br>Shelf Title:" in task.message
+
+
+@pytest.mark.parametrize("listed, requested", [
+    (["a", "b", "short-1", "short-2"], ["a", "b", "short-1"]),
+    (["a", "b", "c", "short-1"], ["a", "b", "c"]),
+    (["short-1", "a", "b", "c", "d"], ["d", "c", "b"]),
+    (["short-1", "short-2", "a", "short-3"], ["a", "short-1", "short-2"]),
+])
+def test_shorts_take_the_places_that_the_videos_leave(site, caplog, listed, requested):
+    site.playlists[OTHER] = listed
+    site.shorts = ["short-1", "short-2", "short-3"]
+    site.videos.update({"a": (10, 10), "b": (20, 10), "c": (30, 10), "d": (40, 10), "short-1": None, "short-2": None, "short-3": None})
+    assert site.request(OTHER) == requested
+    assert "No views per day" not in caplog.text
+
+
+@pytest.mark.parametrize("videos, note", [
+    (["a", "b", "c", "d", "short-1", "short-2"], "<br>Videos left out: 1 (over the limit of 3)<br>Shorts left out: 2 (over the limit of 3)<br><br>Shelf"),
+    (["a", "b", "short-1", "short-2"], " without the Shorts<br>Shorts left out: 1 (over the limit of 3)<br><br>Shelf"),
+    (["a", "b", "short-1"], " without the Shorts<br><br>Shelf"),
+    (["a", "b", "c", "d"], "<br>Videos left out: 1 (over the limit of 3)<br><br>Shelf"),
+])
+def test_row_says_what_the_limit_leaves_out(site, videos, note):
+    site.playlists[OTHER] = videos
+    site.shorts = ["short-1", "short-2"]
+    site.videos.update({"short-1": None, "short-2": None})
+    task = metadata_extract.TaskMetadataExtract("", OTHER, "Admin")
+    task.run(site.worker)
+    assert task.message.split("Total Duration: ")[1][len("00:00:00"):].startswith(note)
+
+
+def test_private_video_stays_out(site):
+    site.playlists[COURSE] = ["short-1", "gone", "lesson-1"]
+    site.shorts, site.private = ["short-1"], ["gone"]
+    site.videos.update({"short-1": None, "gone": None})
+    task = metadata_extract.TaskMetadataExtract("", COURSE, "Admin")
+    task.run(site.worker)
+    assert [item.task.media_url for item in site.worker.tasks] == [url("short-1"), url("lesson-1")]
+    assert task.unavailable == [url("gone")]
+
+
+def test_short_that_waits_is_asked_for_once(site):
+    site.shorts = ["lesson-3"]
+    assert site.request(url("lesson-3")) == ["lesson-3"]
+    assert site.request(COURSE) == ["lesson-1", "lesson-2", "lesson-3"]
+    assert site.pending() == ["lesson-1", "lesson-2", "lesson-3"]
+
+
 def test_videos_over_the_limit_stay_out_of_the_next_playlist(site):
     site.request(OTHER)
     site.download()
@@ -202,7 +275,7 @@ def test_first_request_of_all_cannot_be_listed(site):
 def test_request_that_stopped_halfway_leaves_alone_what_waits(site, monkeypatch):
     site.request(COURSE)
     with monkeypatch.context() as broken:
-        broken.setattr(metadata_extract.TaskMetadataExtract, "_remove_shorts_from_db", lambda *args: 1 / 0)
+        broken.setattr(metadata_extract.TaskMetadataExtract, "_give_shorts_a_video_address", lambda *args: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             site.request(OTHER)
     assert site.pending()[:3] == ["lesson-1", "lesson-2", "lesson-3"]
