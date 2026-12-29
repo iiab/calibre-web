@@ -20,6 +20,9 @@ from .. import logger
 
 log = logger.create()
 
+SHORTS = "https://www.youtube.com/shorts/"
+
+
 class TaskMetadataExtract(ProcessTask):
     def __init__(self, task_message, media_url, current_user_name):
         super(TaskMetadataExtract, self).__init__(task_message)
@@ -35,6 +38,8 @@ class TaskMetadataExtract(ProcessTask):
         self.shelf_title = None
         self.shelf_id = None
         self.unavailable = []
+        self.shorts = set()
+        self.left_out = {}  # how many videos and how many Shorts are over the limit
         self.extractor_error = None
         self.downloads = []
 
@@ -73,8 +78,18 @@ class TaskMetadataExtract(ProcessTask):
             self._set_failure(Markup("{} failed: {}").format(self.media_url_link, e))
             return None
 
-    def _remove_shorts_from_db(self, conn):
-        conn.execute("DELETE FROM media WHERE path LIKE 'http%shorts%'")
+    def _give_shorts_a_video_address(self, conn):
+        """A channel and a playlist of Shorts list each Short at youtube.com/shorts/ID, without its length, views and day.
+        A Short asked for by itself, or in a playlist with other videos, comes at watch?v=ID like any video. With that
+        address for all, a Short that is in the library already isn't downloaded again"""
+        shorts = conn.execute("SELECT id, path FROM media WHERE path LIKE ? || '%'", (SHORTS,)).fetchall()
+        for media_id, path in shorts:
+            address = "https://www.youtube.com/watch?v=" + path[len(SHORTS):]
+            self.shorts.add(address)
+            if conn.execute("SELECT 1 FROM media WHERE path = ?", (address,)).fetchone():
+                conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
+            else:
+                conn.execute("UPDATE media SET path = ?, webpath = ? WHERE id = ?", (address, address, media_id))
         conn.commit()
 
     def _set_waiting_aside(self):
@@ -115,7 +130,7 @@ class TaskMetadataExtract(ProcessTask):
             rows = conn.execute(query).fetchall()
             requested_urls = {}
             for path, duration, live_status in rows:
-                if duration is not None and duration > 0:
+                if duration or path in self.shorts:
                     requested_urls[path] = {"duration": duration, "live_status": live_status}
                 else:
                     self.unavailable.append(path)
@@ -187,7 +202,7 @@ class TaskMetadataExtract(ProcessTask):
         for index, (requested_url, url_data) in enumerate(requested_urls.items()):
             task_download = TaskDownload(_("Downloading %(url)s...", url=requested_url),
                                          requested_url,
-                                         self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"],
+                                         self.current_user_name, self.shelf_id, duration=url_data["duration"], live_status=url_data["live_status"],
                                          playlist=playlist)
             self.downloads.append(task_download)
             if self.was_cancelled():
@@ -195,10 +210,16 @@ class TaskMetadataExtract(ProcessTask):
                 break
             WorkerThread.add(self.current_user_name, task_download)
             num_requested_urls = len(requested_urls)
-            total_duration = sum(url_data["duration"] for url_data in requested_urls.values())
+            total_duration = sum(url_data["duration"] or 0 for url_data in requested_urls.values())
+            without_length = not all(url_data["duration"] for url_data in requested_urls.values())
             self.message = Markup("{}<br><br>Number of Videos: {}/{}<br>Total Duration: {}").format(
                 self.media_url_link, index + 1, num_requested_urls,
-                format_duration(total_duration))
+                format_duration(total_duration) if total_duration else "unknown")
+            if total_duration and without_length:
+                self.message += " without the Shorts"
+            for kind, count in self.left_out.items():
+                if count:
+                    self.message += Markup("<br>{} left out: {} (over the limit of {})").format(kind, count, MAX_VIDEOS_PER_DOWNLOAD)
             if self.shelf_title:
                 # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
                 self.message += Markup("<br><br>Shelf Title: <a href='shelf/{}' target='_blank'>{}</a>").format(self.shelf_id, self.shelf_title)
@@ -237,7 +258,7 @@ class TaskMetadataExtract(ProcessTask):
 
         with sqlite3.connect(XKLB_DB_FILE, timeout=DB_TIMEOUT) as conn:
             try:
-                self._remove_shorts_from_db(conn)
+                self._give_shorts_a_video_address(conn)
                 requested_urls = self._fetch_requested_urls(conn)
             finally:
                 self._bring_waiting_back(conn)
@@ -259,10 +280,16 @@ class TaskMetadataExtract(ProcessTask):
                 return
 
             # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
-            # day. So does a page that holds many videos without being a playlist.
+            # day. So does a page that holds many videos without being a playlist. Shorts take the places that are left.
             if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
-                self._calculate_views_per_day(requested_urls, conn)
-                requested_urls = self._sort_and_limit_requested_urls(requested_urls)
+                shorts = {url: url_data for url, url_data in requested_urls.items() if url in self.shorts}
+                videos = {url: url_data for url, url_data in requested_urls.items() if url not in self.shorts}
+                places = max(MAX_VIDEOS_PER_DOWNLOAD - len(videos), 0)
+                self.left_out = {"Videos": max(len(videos) - MAX_VIDEOS_PER_DOWNLOAD, 0), "Shorts": len(shorts) - places}
+                if len(videos) > MAX_VIDEOS_PER_DOWNLOAD:
+                    self._calculate_views_per_day(videos, conn)
+                    videos = self._sort_and_limit_requested_urls(videos)
+                requested_urls = videos | dict(list(shorts.items())[:places])
             if self.is_playlist:
                 self._create_shelf(conn)
                 conn.execute("UPDATE playlists SET path = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", self.media_url))
