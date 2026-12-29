@@ -107,7 +107,7 @@ def _remove(file_path):
         os.remove(file_path)
 
 
-def _stop(process):
+def stop(process):
     """End FFmpeg, and whatever a wrapper around it started"""
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -117,7 +117,7 @@ def _stop(process):
     process.stderr.close()
 
 
-def _bound(process):
+def bound(process):
     """Hold FFmpeg to its memory, and to its time on the processors should nobody be left to stop it.
     A limit that is lower already stays as it is. A wrapper named by FFMPEG_PATH passes both on to FFmpeg
     when it runs FFmpeg in its own place (exec)."""
@@ -152,14 +152,14 @@ def _ffmpeg(source_options, source, filters, target, limit, piped):
             process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.PIPE, start_new_session=True)
         try:
-            _bound(process)
+            bound(process)
             errors = process.communicate(timeout=limit)[1]
         except subprocess.TimeoutExpired:
-            _stop(process)
+            stop(process)
             reason = 'ffmpeg was stopped, out of time'
         except BaseException:
             # whatever else happens, FFmpeg does not stay behind, nor a part of its picture
-            _stop(process)
+            stop(process)
             _remove(target)
             raise
         else:

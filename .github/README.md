@@ -51,6 +51,7 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/iiab/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#ui-configuration) guides.
 7. **Video Downloads**: YouTube changes often, so Calibre-Web updates its downloader (yt-dlp) by itself when you download a video, at most every 36 hours. With IIAB, there is nothing to set up. If downloads stop working, look at the end of `/var/log/calibre-web/xklb.log` (or `/var/log/xklb.log` on older installs).
+8. **Subtitles**: A video's page offers the subtitles inside its file, as downloads have them, and those in `.vtt` and `.srt` files in its folder of the library. Name such a file after its language, for example `Lesson.fr.srt`.
 
 ## Setup for IIAB-less Calibre-Web
 

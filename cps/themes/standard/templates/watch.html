@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="{{ current_user.locale }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="mobile-web-app-capable" content="yes">
+  {% if g.google_site_verification|length > 0 %}
+    <meta name="google-site-verification" content="{{g.google_site_verification}}">
+  {% endif %}
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='touch-icon.png') }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/watch.css') }}">
+</head>
+<body>
+  <header>
+    <a id="back-button" href="{{ url_for('web.show_book', book_id=entry.id) }}">{{_('Back')}}</a>
+    <h1 id="title">{{ title }}</h1>
+  </header>
+  <video id="video" controls autoplay playsinline preload="metadata"
+         src="{{ url_for('web.serve_book', book_id=entry.id, book_format=videoformat, anyname=entry.id|string + '.' + videoformat) }}"
+         data-subtitles="{{ url_for('web.video_subtitles', book_id=entry.id, book_format=videoformat) }}"
+         {% if entry.has_cover %}poster="{{ url_for('web.get_cover', book_id=entry.id, resolution='og', c=entry|last_modified) }}"{% endif %}></video>
+  <p id="unplayable" role="alert" hidden>
+    {{_("This browser can't play this video.")}}
+    {% if current_user.role_download() %}
+      <a href="{{ url_for('web.download_link', book_id=entry.id, book_format=videoformat, anyname=entry.id|string + '.' + videoformat) }}">{{_('Download')}}</a>
+    {% endif %}
+  </p>
+  <script src="{{ url_for('static', filename='js/watch.js') }}"></script>
+</body>
+</html>

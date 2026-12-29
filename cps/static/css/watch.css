@@ -1,0 +1,64 @@
+/* The page of a video (watch.html), the same in every theme */
+body {
+    /* the title, the video and a message share the height of the screen, whatever the shape of the video */
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    background: #111;
+    color: #eee;
+    font: 16px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 8px 12px;
+}
+
+#back-button,
+#unplayable a {
+    flex: none;
+    padding: 6px 12px;
+    border-radius: 4px;
+    background: #333;
+    color: #fff;
+    text-decoration: none;
+}
+
+#back-button:hover,
+#back-button:focus,
+#unplayable a:hover,
+#unplayable a:focus {
+    background: #555;
+}
+
+h1 {
+    min-width: 0;
+    margin: 0 0 0 12px;
+    overflow-wrap: break-word;
+    font-size: 16px;
+    font-weight: normal;
+}
+
+video {
+    flex: 0 1 auto;
+    width: 100%;
+    min-height: 0;
+    background: #000;
+    /* it has the focus from the start, so a ring around it says nothing */
+    outline: none;
+}
+
+#unplayable {
+    flex: none;
+    margin: 0;
+    padding: 12px;
+}
+
+#unplayable a {
+    display: inline-block;
+    margin: 4px 0;
+}

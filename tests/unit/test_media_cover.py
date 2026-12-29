@@ -474,7 +474,7 @@ def test_a_limit_that_is_lower_already_stays_as_it_is(monkeypatch, limit, most, 
     monkeypatch.setattr(media_cover.os, "cpu_count", lambda: 1)
     waiting = subprocess.Popen(["sleep", "5"])
     try:
-        media_cover._bound(waiting)
+        media_cover.bound(waiting)
     finally:
         waiting.kill()
         waiting.wait()
@@ -489,7 +489,7 @@ def test_a_limit_the_system_refuses_does_not_keep_the_other_from_being_set(monke
     monkeypatch.setattr(media_cover.os, "cpu_count", lambda: 2)
     waiting = subprocess.Popen(["sleep", "5"])
     try:
-        media_cover._bound(waiting)
+        media_cover.bound(waiting)
     finally:
         waiting.kill()
         waiting.wait()
@@ -503,7 +503,7 @@ def test_ffmpeg_left_alone_ends_once_its_time_on_the_processors_is_spent(monkeyp
     monkeypatch.setattr(media_cover.os, "cpu_count", lambda: 1)
     busy = subprocess.Popen(["sh", "-c", "while :; do :; done"])
     try:
-        media_cover._bound(busy)
+        media_cover.bound(busy)
 
         assert busy.wait(timeout=30) == -signal.SIGKILL
     finally:
@@ -524,7 +524,7 @@ def test_ffmpeg_does_not_stay_behind_when_something_else_goes_wrong(tmp_path, mo
             time.sleep(0.05)
         raise error("something else")
 
-    monkeypatch.setattr(media_cover, "_bound", fail)
+    monkeypatch.setattr(media_cover, "bound", fail)
     # the program starts one of its own, as a wrapper around ffmpeg does
     stand_in(tmp_path, monkeypatch, 'sleep 30 &\necho $! > "{}"\nprintf half > "$target"\nwait'.format(tmp_path / "pid"))
     photo = tmp_path / "photo.png"
