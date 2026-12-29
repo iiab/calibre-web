@@ -32,10 +32,20 @@ from flask_babel import format_date
 from .cw_login import current_user
 from .clean_html import clean_string as html_clean_string
 
-from . import constants, logger
+from . import config, constants, logger
 
 jinjia = Blueprint('jinjia', __name__)
 log = logger.create()
+
+
+# Whether covers are square: the user's own choice, or the admin's while there is none
+@jinjia.app_template_global('square_covers')
+def square_covers():
+    try:
+        choice = current_user.get_view_property('covers', 'square')
+    except AttributeError:  # settings that were edited by hand
+        choice = None
+    return choice if isinstance(choice, bool) else config.config_square_covers
 
 
 # pagination links in jinja

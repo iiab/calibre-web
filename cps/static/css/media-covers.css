@@ -75,3 +75,107 @@ body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
 .blur .container-fluid .book .cover span img.bs5-cover-image.kind-image {
   object-fit: contain;
 }
+
+/* With "Use square covers" on (body.square-covers), each cover sits whole in a square, over a blurred copy of
+   itself that fills the rest. The pictures then have no kind, so the rules above leave them alone. */
+.square-cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 0;
+  padding-bottom: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #dfe3e6;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, .075);
+}
+
+.container-fluid .book .cover .square-cover img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  box-shadow: none;
+  object-fit: contain;
+}
+
+/* larger than the square, so the soft edge of the blur falls outside it */
+.container-fluid .book .cover .square-cover .square-cover-blur {
+  display: block !important; /* over Bootstrap's rule for hidden elements */
+  object-fit: fill;
+  filter: blur(10px);
+  transform: scale(1.3);
+}
+
+/* the mark of a read item lies on the corner of the square, and takes no room under it */
+body:not(.blur) .container-fluid .book .cover .square-cover ~ .read {
+  position: absolute;
+  top: auto;
+  margin-top: -20px;
+}
+
+/* caliBlur draws its covers under the tile, 150 pixels wide, and 100 on a phone */
+.blur.square-covers .container-fluid .book .cover,
+.blur .container-fluid .book .square-cover {
+  width: 150px;
+  height: 150px;
+}
+
+.blur .container-fluid .book .square-cover {
+  z-index: -9; /* where its covers are, so that the shade of a tile under the mouse stays over them */
+  padding: 0;
+  border-radius: 0;
+  background: rgba(255, 255, 255, .1);
+  box-shadow: none;
+}
+
+@media only screen and (max-width: 767px) {
+  .blur.square-covers .container-fluid .book .cover,
+  .blur .container-fluid .book .square-cover {
+    width: 100px;
+    height: 100px;
+  }
+
+  /* three blurred copies in a row make a shelf stutter on a slow phone, so the rest of the square is plain there */
+  .blur .container-fluid .book .cover .square-cover .square-cover-blur {
+    display: none !important;
+  }
+}
+
+/* the row of sort buttons, which a phone hides, all but the button for squares */
+@media only screen and (max-width: 767px) {
+  .sort-from-md > :not(#square_covers) {
+    display: none;
+  }
+
+  .caliblur-filterheader.sort-from-md {
+    margin: 10px 0 0;
+    padding: 0 10px;
+  }
+}
+
+@media only screen and (max-width: 575px) {
+  .sort-from-sm > :not(#square_covers) {
+    display: none;
+  }
+
+  .caliblur-filterheader.sort-from-sm {
+    margin: 10px 0 0;
+    padding: 0 10px;
+  }
+}
+
+/* caliBlur shows no difference between a button that is on and the others */
+.blur #square_covers.active {
+  color: #fff;
+  border-color: var(--color-secondary);
+  background-color: var(--color-secondary);
+}
+
+/* nor which one the keyboard is on */
+.blur #square_covers:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

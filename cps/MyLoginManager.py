@@ -28,8 +28,9 @@ class MyLoginManager(LoginManager):
     def _session_protection_failed(self):
         sess = session._get_current_object()
         ident = self._session_identifier_generator()
-        if(sess and not (len(sess) == 1
-                         and sess.get('csrf_token', None))) and ident != sess.get('_id', None):
+        # A guest's session holds no login to protect. Changed here, it would be sent with every cover, and a cover that
+        # arrives late would bring back the guest's earlier choices.
+        if '_user_id' in sess and ident != sess.get('_id', None):
             return super(). _session_protection_failed()
         return False
 

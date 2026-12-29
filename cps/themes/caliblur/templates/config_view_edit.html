@@ -44,6 +44,10 @@
             </select>
         </div>
         <div class="form-group">
+          <input type="checkbox" name="config_square_covers" id="config_square_covers" {% if conf.config_square_covers %}checked{% endif %}>
+          <label for="config_square_covers">{{_('Show square covers by default')}}</label>
+        </div>
+        <div class="form-group">
           <label for="config_columns_to_ignore">{{_('Regular Expression for Ignoring Columns')}}</label>
           <input type="text" class="form-control" name="config_columns_to_ignore" id="config_columns_to_ignore" value="{% if conf.config_columns_to_ignore != None %}{{ conf.config_columns_to_ignore }}{% endif %}" autocomplete="off">
         </div>

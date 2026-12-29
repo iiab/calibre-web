@@ -12,6 +12,7 @@
       <div id="asc" data-id="series" data-order="{{ order }}" class="btn btn-primary btn-sm{% if order == 1 %} active{% endif%}"><i class="bi bi-sort-alpha-down"></i></div>
       <div id="desc" data-id="series" class="btn btn-primary btn-sm{% if order == 0 %} active{% endif%}"><i class="bi bi-sort-alpha-down-alt"></i></div>
       <div class="update-view btn btn-primary btn-sm" data-bs-target="series_view" id="list-button" data-view="list">{{_('List')}}</div>
+      {{ image.square_covers_button() }}
       {% if charlist|length %}
       <div id="all" class="active btn btn-primary btn-sm d-none d-md-inline-block">{{_('All')}}</div>
       {% endif %}

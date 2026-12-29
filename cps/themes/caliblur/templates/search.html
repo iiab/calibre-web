@@ -42,7 +42,7 @@
           </div>
         {% endif %}
       {% endif %}
-      <div class="filterheader d-none d-sm-block"><!-- ToDo: Implement filter for search results -->
+      <div class="filterheader sort-from-sm"><!-- ToDo: Implement filter for search results -->
         <a id="new" data-bs-toggle="tooltip" title="{{_('Sort according to book date, newest first')}}" class="btn btn-primary{% if order == "new" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='new', query=query)}}"><i class="bi bi-sort-down"></i></a>
         <a id="old" data-bs-toggle="tooltip" title="{{_('Sort according to book date, oldest first')}}" class="btn btn-primary{% if order == "old" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='old', query=query)}}"><i class="bi bi-sort-up"></i></a>
         <a id="asc" data-bs-toggle="tooltip" title="{{_('Sort title in alphabetical order')}}" class="btn btn-primary{% if order == "abc" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='abc', query=query)}}"><i class="bi bi-sort-alpha-down"></i></a>
@@ -51,6 +51,7 @@
         <a id="auth_za" data-bs-toggle="tooltip" title="{{_('Sort authors in reverse alphabetical order')}}" class="btn btn-primary{% if order == "authza" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='authza', query=query)}}"><i class="bi bi-person"></i><i class="bi bi-sort-alpha-up"></i></a>
         <a id="pub_new" data-bs-toggle="tooltip" title="{{_('Sort according to publishing date, newest first')}}" class="btn btn-primary{% if order == "pubnew" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='pubnew', query=query)}}"><i class="bi bi-calendar3"></i><i class="bi bi-sort-down"></i></a>
         <a id="pub_old" data-bs-toggle="tooltip" title="{{_('Sort according to publishing date, oldest first')}}" class="btn btn-primary{% if order == "pubold" %} active{% endif%}" href="{{url_for('web.books_list', data=page, sort_param='pubold', query=query)}}"><i class="bi bi-calendar3"></i><i class="bi bi-sort-up"></i></a>
+        {{ image.square_covers_button() }}
       </div>
   {% endif %}
 

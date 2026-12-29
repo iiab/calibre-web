@@ -28,7 +28,7 @@
       {% if entries.__len__() %}
       <a id="order_shelf" href="{{ url_for('shelf.order_shelf', shelf_id=shelf.id) }}" class="btn btn-primary">{{ _('Arrange books manually') }} </a>
       <button id="toggle_order_shelf" data-alt-text="{% if status == "on" %}{{_('Disable Change order')}}{% else %}{{_('Enable Change order')}}{% endif %}" data-view="shelf" class="btn btn-primary{% if status == 'on' %} dummy">{{ _('Enable Change order') }}{% else%}">{{ _('Disable Change order') }}{% endif %}</button>
-        <div class="filterheader d-none d-md-block">
+        <div class="filterheader sort-from-md">
           <a data-bs-toggle="tooltip" title="{{_('Sort according to book date, newest first')}}" id="new" class="btn btn-primary {% if order == "new" %} active{% endif %}{% if status == "on" %} disabled{% endif %}" href="{{url_for('shelf.show_shelf', shelf_id=shelf.id, sort_param='new')}}"><span class="bi bi-book"></span> <span class="bi bi-calendar3"></span><span class="bi bi-sort-down"></span></a>
           <a data-bs-toggle="tooltip" title="{{_('Sort according to book date, oldest first')}}" id="old" class="btn btn-primary {% if order == 'old' %} active{% endif %}{% if status == 'on' %} disabled{% endif %}" href="{{url_for('shelf.show_shelf', shelf_id=shelf.id, sort_param='old')}}"><span class="bi bi-book"></span> <span class="bi bi-calendar3"></span><span class="bi bi-sort-up"></span></a>
           <a data-bs-toggle="tooltip" title="{{_('Sort title in alphabetical order')}}" id="asc" class="btn btn-primary {% if order == 'abc' %} active{% endif %}{% if status == 'on' %} disabled{% endif %}" href="{{url_for('shelf.show_shelf', shelf_id=shelf.id, sort_param='abc')}}"><span class="bi bi-type"></span><span class="bi bi-sort-alpha-down"></span></a>
@@ -40,9 +40,14 @@
           <a data-bs-toggle="tooltip" title="{{_('Sort according to book added to shelf, newest first')}}" id="shelf_new" class="btn btn-primary {% if order == 'shelfnew' %} active{% endif %}{% if status == 'on' %} disabled{% endif %}" href="{{url_for('shelf.show_shelf', shelf_id=shelf.id, sort_param='shelfnew')}}"><span class="bi bi-list"></span><span class="bi bi-sort-down"></span></a>
           <a data-bs-toggle="tooltip" title="{{_('Sort according to book added to shelf, oldest first')}}" id="shelf_old" class="btn btn-primary {% if order == 'shelfold' %} active{% endif %}{% if status == 'on' %} disabled{% endif %}" href="{{url_for('shelf.show_shelf', shelf_id=shelf.id, sort_param='shelfold')}}"><span class="bi bi-list"></span><span class="bi bi-sort-up"></span></a
           >
+          {{ image.square_covers_button() }}
         </div>
       {% endif %}
     {% endif %}
+  {% endif %}
+  {# only those who may edit the shelf have the sort buttons #}
+  {% if entries and not (current_user.is_authenticated and (current_user.role_edit_shelfs() or not shelf.is_public)) %}
+    <div class="filterheader">{{ image.square_covers_button() }}</div>
   {% endif %}
   <div class="row display-flex">
     {% for entry in entries %}

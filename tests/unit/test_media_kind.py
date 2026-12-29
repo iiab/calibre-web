@@ -61,12 +61,14 @@ def test_a_row_of_the_library_has_its_kind():
     assert media_kind(lesson) == "video"
 
 
-def rendered_cover(book):
+def rendered_cover(book, square_covers=False):
     """The cover macro, rendered as a list page renders it, with stand-ins for what the application gives it"""
     pages = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.join(HERE, "templates")))
-    pages.filters.update(media_kind=media_kind, get_cover_srcset=lambda book: "", last_modified=lambda book: "0",
-                         get_series_srcset=lambda series: "", cache_timestamp=lambda period: "0")
-    pages.globals["url_for"] = lambda endpoint, **values: "/cover"
+    pages.filters.update(media_kind=media_kind, get_cover_srcset=lambda book: f"/cover/{book.id}/sm 1x",
+                         last_modified=lambda book: "0", get_series_srcset=lambda series: "",
+                         cache_timestamp=lambda period: "0")
+    pages.globals["url_for"] = lambda endpoint, book_id=0, resolution="og", **_: f"/cover/{book_id}/{resolution}"
+    pages.globals["square_covers"] = lambda: square_covers
     return pages.from_string("{% import 'image.html' as image %}{{ image.book_cover(book) }}").render(book=book)
 
 
