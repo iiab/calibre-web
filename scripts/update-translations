@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Update the translations of the words that only this version of Calibre-Web has.
+
+    python3 scripts/update-translations          after a word or a translation has changed
+    python3 scripts/update-translations fr es    also adds the words that French and Spanish still lack, to fill in
+
+A word belongs to this version when the code has it and messages.pot, the list of janeczku/calibre-web, doesn't.
+The translations are in cps/translations_iiab, in the usual .po files. cps/translations is only read.
+It needs Babel and Jinja2, which requirements.txt installs.
+"""
+import re
+import sys
+from pathlib import Path
+
+from babel.messages.catalog import Catalog
+from babel.messages.extract import DEFAULT_KEYWORDS, extract_from_dir
+from babel.messages.mofile import read_mo, write_mo
+from babel.messages.pofile import read_po, write_po
+from jinja2 import TemplateSyntaxError
+
+ROOT = Path(__file__).resolve().parent.parent
+# the files and functions that hold words, as janeczku/calibre-web reads them (babel.cfg)
+TEMPLATES = "**/templates/**.*ml"
+FILES = [("**.py", "python"), (TEMPLATES, "jinja2")]
+FUNCTIONS = {**DEFAULT_KEYWORDS, "lazy_gettext": None}
+HEADER = """\
+# The words that only this version of Calibre-Web has.
+# scripts/update-translations keeps this file in step with the code."""
+
+
+def read(path, reader=read_po, **options):
+    with open(path, "rb") as file:
+        return reader(file, **options)
+
+
+def words(catalog):
+    """Each word and its translation. A .mo file gives those with a plural in lists, and a .po file in tuples."""
+    def fixed(text):
+        return tuple(text) if isinstance(text, list) else text
+    return {fixed(message.id): fixed(message.string) for message in catalog if message.id}
+
+
+def forms(text):
+    """The singular and the plurals of a word or a translation, or the one text that it is."""
+    return [text] if isinstance(text, str) else list(text or [""])
+
+
+def mistakes(message, catalog):
+    """What would stop the page that a translation is on: a part such as %(name)s that is lost or misspelt, or a
+    percent sign that isn't written %%. Babel finds the first, and lets most of the second pass."""
+    found = [str(error) for error in message.check(catalog)]
+    fine = "|".join(["%%", *map(re.escape, re.findall(r"%\(\w+\)\w", " ".join(forms(message.id))))])
+
+    def has_bare_percent(text):
+        return "%" in re.sub(fine, "", text)
+    if not any(map(has_bare_percent, forms(message.id))) and any(map(has_bare_percent, forms(message.string))):
+        found.append("a percent sign is written %%, and a part such as %(name)s as in English")
+    return found
+
+
+def translated(catalog):
+    """The words with a translation, which a .mo file holds. One marked as fuzzy waits for somebody to check it."""
+    return {message.id: message.string for message in catalog if message.id and not message.fuzzy
+            and all(forms(message.string)) and not mistakes(message, catalog)}
+
+
+def new_catalog(**options):
+    return Catalog(project="Calibre-Web on IIAB", version="1", charset="utf-8", fuzzy=False, header_comment=HEADER,
+                   msgid_bugs_address="https://github.com/iiab/calibre-web/issues", **options)
+
+
+def words_in_code(root):
+    code = new_catalog()
+    files = []
+    try:
+        for name, line, word, *_ in extract_from_dir(str(root / "cps"), FILES, {TEMPLATES: {"silent": "false"}},
+                                                     FUNCTIONS, callback=lambda name, *_: files.append(name)):
+            if word:
+                code.add(word, locations=[("cps/" + name, line)])
+    except TemplateSyntaxError as error:
+        # its words would be taken for removed ones
+        sys.exit(f"cps/{files[-1]}, line {error.lineno}: {error.message}. No translation was changed.")
+    return code
+
+
+def own_words(root, code):
+    """The words in the code that the list of janeczku/calibre-web doesn't have."""
+    theirs = words(read(root / "messages.pot"))
+    own = new_catalog()
+    for word in code:
+        if word.id and word.id not in theirs:
+            own.add(word.id, locations=word.locations)
+    return own
+
+
+def new_language(theirs):
+    """An empty catalog, with the plurals that janeczku/calibre-web has for this language."""
+    catalog = new_catalog(locale=theirs.locale)
+    catalog.mime_headers = [("Plural-Forms", theirs.plural_forms)]
+    return catalog
+
+
+def update(root, to_complete=()):
+    folder = root / "cps/translations_iiab"
+    for language in to_complete:
+        if not (root / "cps/translations" / language).is_dir():
+            sys.exit(f"cps/translations has no language {language}")
+    code = words_in_code(root)
+    own = own_words(root, code)
+
+    source = folder / "messages.pot"
+    listed = words(read(source)).keys() if source.exists() else set()
+    for word in sorted(map(str, words(own).keys() - listed)):
+        print("new word:", word)
+    for word in sorted(map(str, listed - words(own).keys())):
+        print("no longer a word of this version:", word)
+    if listed != words(own).keys():
+        folder.mkdir(exist_ok=True)
+        with open(source, "wb") as file:
+            write_po(file, own, include_lineno=False, sort_output=True)
+
+    for language in sorted({path.name for path in folder.iterdir() if path.is_dir()} | set(to_complete)):
+        po = folder / language / "LC_MESSAGES/messages.po"
+        mo = po.with_suffix(".mo")
+        theirs = root / "cps/translations" / language / "LC_MESSAGES/messages.po"
+        catalog = read(po) if po.exists() else new_language(read(theirs))
+        # the pages read his .mo file, which can be older than his .po file
+        theirs = words(read(theirs.with_suffix(".mo"), read_mo))
+        before = words(catalog)
+        for word in before.keys() - words(own).keys():
+            # a word that has moved to janeczku's list stays here until his translation is there too
+            if word not in words(code) or word in theirs:
+                catalog.delete(word)
+        if language in to_complete:
+            for word in own:
+                if word.id and word.id not in catalog:
+                    catalog.add(word.id)
+
+        if not po.exists() or words(catalog) != before:
+            po.parent.mkdir(parents=True, exist_ok=True)
+            with open(po, "wb") as file:
+                write_po(file, catalog, sort_output=True)
+        for message in catalog:
+            errors = mistakes(message, catalog) if message.id and any(forms(message.string)) else []
+            if errors:
+                print(f"{language}: left out, {errors[0]}: {message.id}")
+        done = translated(catalog)
+        if not mo.exists() or words(read(mo, read_mo)) != done:
+            for word in words(catalog).keys() - done.keys():
+                catalog.delete(word)
+            with open(mo, "wb") as file:
+                write_mo(file, catalog)
+        print(f"{language}: {len(done.keys() & words(own).keys())} of {len(words(own))} words")
+
+
+if __name__ == "__main__":
+    update(ROOT, sys.argv[1:])

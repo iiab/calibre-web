@@ -34,7 +34,8 @@ def get_user_locale_language(user_language):
 
 
 def get_available_locale():
-    return sorted(babel.list_translations(), key=lambda x: x.display_name.lower())
+    # a language with files in both folders is listed twice
+    return sorted(set(babel.list_translations()), key=lambda x: x.display_name.lower())
 
 
 def get_available_translations():

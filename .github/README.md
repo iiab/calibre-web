@@ -263,6 +263,18 @@ To run the tests with the Firefox browser instead, replace chrome with firefox.
 
 To contribute, please check our [Contributing Guidelines](https://github.com/iiab/calibre-web/blob/master/CONTRIBUTING.md). We welcome issues, feature requests, and pull requests from the community.
 
+### Translations
+
+Most words come from [janeczku/calibre-web](https://github.com/janeczku/calibre-web), with their translations in `cps/translations`. That folder stays as it is there, so please offer changes to it there.
+
+The words that only this version has, such as "Videos" or "Download to IIAB", are translated in `cps/translations_iiab`. In the code, such a word is written `_('Videos')`. To translate one, take these steps in the virtual environment:
+
+1. Run `python3 scripts/update-translations fr`. It adds the words that French still lacks to `cps/translations_iiab/fr/LC_MESSAGES/messages.po`. For another language, use the name of its folder in `cps/translations`.
+2. Fill in the empty ones. Keep a part such as `%(name)s` as it is.
+3. Run `python3 scripts/update-translations`, then commit the whole folder. Calibre-Web shows them after a restart.
+
+If git can't merge `messages.pot` or a `.mo` file there, keep either side and run the script again.
+
 ### Reporting Bugs
 
 If you encounter bugs or issues, please report them in the [issues section](https://github.com/iiab/calibre-web/issues) of the repository. Be sure to include detailed information about your setup and the problem encountered.

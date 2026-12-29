@@ -91,6 +91,8 @@ app = Flask(__name__)
 app.request_class = PreparsedFormRequest
 app.jinja_env.globals["upload_max_mb"] = constants.UPLOAD_MAX_BYTES // (1024 * 1024)
 app.jinja_env.filters["media_kind"] = media_kind
+# This version's own words, then janeczku's. The last folder sets the rule for plurals, and only his has every language
+app.config["BABEL_TRANSLATION_DIRECTORIES"] = "translations_iiab;translations"
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',

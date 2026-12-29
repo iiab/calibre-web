@@ -1,0 +1,46 @@
+# The words that only this version of Calibre-Web has.
+# scripts/update-translations keeps this file in step with the code.
+msgid ""
+msgstr ""
+"Project-Id-Version: Calibre-Web on IIAB 1\n"
+"Report-Msgid-Bugs-To: https://github.com/iiab/calibre-web/issues\n"
+"POT-Creation-Date: 2026-12-28 02:53+0100\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: zh_Hans_CN\n"
+"Language-Team: zh_Hans_CN <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#, python-format
+msgid "%(column)s: %(name)s"
+msgstr "%(column)s：%(name)s"
+
+msgid "Hot"
+msgstr "热门书籍"
+
+msgid "Hot (Most Downloaded)"
+msgstr "热门书籍（最多下载）"
+
+msgid "Metadata Fetch"
+msgstr "获取元数据"
+
+msgid "Name"
+msgstr "名称"
+
+#, python-format
+msgid "Read status could not set: %(error)s"
+msgstr "阅读状态无法设置: %(error)s"
+
+msgid "Top Rated"
+msgstr "最高评分书籍"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Unread"
+msgstr "未读书籍"
+

@@ -1,0 +1,424 @@
+# The words that only this version of Calibre-Web has.
+# scripts/update-translations keeps this file in step with the code.
+msgid ""
+msgstr ""
+"Project-Id-Version: Calibre-Web on IIAB 1\n"
+"Report-Msgid-Bugs-To: https://github.com/iiab/calibre-web/issues\n"
+"POT-Creation-Date: 2026-12-28 05:03+0100\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: cps/web.py
+#, python-format
+msgid "%(column)s: %(name)s"
+msgstr ""
+
+#: cps/tasks_status.py
+#, python-format
+msgid "%(num)s task ahead"
+msgid_plural "%(num)s tasks ahead"
+msgstr[0] ""
+msgstr[1] ""
+
+#: cps/admin.py
+msgid "A custom property with this display name already exists."
+msgstr ""
+
+#: cps/admin.py
+msgid "A custom property with this label already exists."
+msgstr ""
+
+#: cps/themes/standard/templates/detail.html
+msgid "Add a comment..."
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "All Media"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"Are you sure you want to delete this property? This will permanently "
+"delete all associated metadata for this column!"
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "Audio"
+msgstr ""
+
+#: cps/templates/index.xml
+#, python-format
+msgid "Books ordered by %(column)s"
+msgstr ""
+
+#: cps/admin.py
+msgid "Calibre library path is not configured."
+msgstr ""
+
+#: cps/admin.py
+msgid ""
+"Calibre's calibredb binary could not be found. Configure the Calibre "
+"binaries path or install calibre."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Choice List Options"
+msgstr ""
+
+#: cps/admin.py
+msgid "Choice list"
+msgstr ""
+
+#: cps/admin.py
+msgid "Choice list properties need at least one option."
+msgstr ""
+
+#: cps/themes/standard/templates/book_edit.html
+msgid "Clear"
+msgstr ""
+
+#: cps/tasks/cover_convert.py
+msgid "Convert covers"
+msgstr ""
+
+#: cps/tasks/cover_convert.py
+msgid "Convert the covers of videos and pictures"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Create Property"
+msgstr ""
+
+#: cps/admin.py cps/themes/standard/templates/book_edit.html
+#: cps/themes/standard/templates/custom_properties.html
+#: cps/themes/standard/templates/detail.html
+#: cps/themes/standard/templates/search_form.html
+msgid "Custom Properties"
+msgstr ""
+
+#: cps/admin.py
+msgid "Custom column values cannot contain commas."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"Custom properties are library-specific fields backed by Calibre custom "
+"columns. Use them for metadata such as participants, location, production"
+" notes, or other local classifications."
+msgstr ""
+
+#: cps/themes/standard/templates/book_edit.html
+msgid ""
+"Custom properties are library-specific metadata fields backed by Calibre "
+"custom columns. Use them for metadata such as participants, location, or "
+"production notes."
+msgstr ""
+
+#: cps/admin.py
+#, python-format
+msgid "Custom property %(name)s created successfully."
+msgstr ""
+
+#: cps/admin.py
+#, python-format
+msgid ""
+"Custom property %(name)s is used by the read status or view restriction "
+"settings and cannot be deleted. Clear those settings first."
+msgstr ""
+
+#: cps/admin.py
+#, python-format
+msgid "Custom property %(name)s updated successfully."
+msgstr ""
+
+#: cps/admin.py
+msgid "Custom property deleted successfully."
+msgstr ""
+
+#: cps/admin.py
+msgid ""
+"Custom property is marked for deletion and will disappear after Calibre "
+"finishes."
+msgstr ""
+
+#: cps/admin.py
+msgid "Custom property not found."
+msgstr ""
+
+#: cps/admin.py
+msgid "Date"
+msgstr ""
+
+#: cps/admin.py
+msgid "Decimal"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Display Name"
+msgstr ""
+
+#: cps/themes/standard/templates/modal_dialogs.html
+msgid "Download learning video(s) to your Internet-in-a-Box"
+msgstr ""
+
+#: cps/themes/standard/templates/layout.html
+msgid "Download to IIAB"
+msgstr ""
+
+#: cps/tasks/metadata_extract.py
+#, python-format
+msgid "Downloading %(url)s..."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Edit Custom Property"
+msgstr ""
+
+#: cps/themes/standard/templates/book_table.html
+msgid "Enter Rating"
+msgstr ""
+
+#: cps/themes/standard/templates/modal_dialogs.html
+msgid "Enter URL"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Existing Properties"
+msgstr ""
+
+#: cps/admin.py
+msgid "Failed to create the custom property."
+msgstr ""
+
+#: cps/admin.py
+msgid "Failed to delete the custom property."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Failed to update sidebar visibility"
+msgstr ""
+
+#: cps/themes/caliblur/templates/modal_dialogs.html
+#: cps/themes/standard/templates/modal_dialogs.html
+msgid "Hide Hidden Files"
+msgstr ""
+
+#: cps/render_template.py
+msgid "Hot"
+msgstr ""
+
+#: cps/web.py
+msgid "Hot (Most Downloaded)"
+msgstr ""
+
+#: cps/themes/standard/templates/tasks.html
+msgid ""
+"If this task started downloads, those that are not finished will be "
+"cancelled too."
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "Images"
+msgstr ""
+
+#: cps/admin.py
+msgid "Integer"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Interpret as multiple values (similar to tags)"
+msgstr ""
+
+#: cps/web.py
+msgid "Invalid rating value"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Label"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Lowercase letters, numbers, and underscores; must start with a letter"
+msgstr ""
+
+#: cps/themes/caliblur/templates/admin.html
+#: cps/themes/standard/templates/admin.html
+msgid "Manage Custom Properties"
+msgstr ""
+
+#: cps/themes/standard/templates/book_edit.html
+#: cps/themes/standard/templates/search_form.html
+msgid "Manage property definitions"
+msgstr ""
+
+#: cps/themes/caliblur/templates/layout.html
+#: cps/themes/standard/templates/layout.html
+#, python-format
+msgid "Maximum upload size: %(size)s MB"
+msgstr ""
+
+#: cps/tasks/metadata_extract.py
+msgid "Metadata Fetch"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Multiple"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Name"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"New properties become available in edit metadata, content details, and "
+"advanced search after they are created."
+msgstr ""
+
+#: cps/themes/standard/templates/book_edit.html
+#: cps/themes/standard/templates/search_form.html
+msgid "No custom properties are defined for this library yet."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "No custom properties are defined yet."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"Only the display name can be edited. To change the label or type, you "
+"must create a new property."
+msgstr ""
+
+#: cps/admin.py
+msgid "Please provide a display name."
+msgstr ""
+
+#: cps/admin.py
+msgid "Please provide both a property label and display name."
+msgstr ""
+
+#: cps/themes/standard/templates/detail.html
+msgid "Post Comment"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Property Type"
+msgstr ""
+
+#: cps/themes/standard/templates/detail.html
+msgid "Rating & Comments"
+msgstr ""
+
+#: cps/helper.py
+#, python-format
+msgid "Read status could not set: %(error)s"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Required only for choice list properties. Enter comma-separated values."
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Save Changes"
+msgstr ""
+
+#: cps/themes/standard/templates/search_form.html
+msgid ""
+"Search library-specific metadata such as participants, location, or other"
+" custom properties defined for this library."
+msgstr ""
+
+#: cps/render_template.py
+msgid "Show Custom Properties Section"
+msgstr ""
+
+#: cps/themes/caliblur/templates/modal_dialogs.html
+#: cps/themes/standard/templates/modal_dialogs.html
+msgid "Show Hidden Files"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Sidebar"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"Sidebar visibility follows the Categories section, and new properties may"
+" require a restart when Calibre-Web runs multiple worker processes."
+msgstr ""
+
+#: cps/admin.py
+msgid "Text"
+msgstr ""
+
+#: cps/admin.py
+msgid ""
+"The property label must start with a letter and use only lowercase "
+"letters, numbers, and underscores."
+msgstr ""
+
+#: cps/admin.py
+msgid "The selected property type is not supported."
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "Top Rated"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid "Type"
+msgstr ""
+
+#: cps/themes/standard/templates/modal_dialogs.html
+msgid "URL"
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "Unread"
+msgstr ""
+
+#: cps/themes/standard/templates/custom_properties.html
+msgid ""
+"Used as the Calibre column name and cannot be changed later. Generated "
+"from the display name, but you can edit it (required for names without "
+"Latin letters)."
+msgstr ""
+
+#: cps/web.py
+msgid "Video streaming via Google Drive is not implemented yet."
+msgstr ""
+
+#: cps/render_template.py cps/web.py
+msgid "Videos"
+msgstr ""
+
+#: cps/themes/caliblur/templates/detail.html
+#: cps/themes/standard/templates/detail.html
+msgid "View in Browser"
+msgstr ""
+
+#: cps/themes/caliblur/templates/detail.html
+#: cps/themes/standard/templates/detail.html
+msgid "Watch in Browser"
+msgstr ""
+
+#: cps/admin.py
+msgid "Yes/No"
+msgstr ""
+
+#: cps/admin.py
+#, python-format
+msgid "calibredb did not finish within %(seconds)s seconds."
+msgstr ""
+
+#: cps/editbooks.py
+#, python-format
+msgid "downloading %(media_url)s..."
+msgstr ""
+

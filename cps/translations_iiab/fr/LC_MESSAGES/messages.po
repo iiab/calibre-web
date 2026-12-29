@@ -1,0 +1,361 @@
+# The words that only this version of Calibre-Web has.
+# scripts/update-translations keeps this file in step with the code.
+msgid ""
+msgstr ""
+"Project-Id-Version: Calibre-Web on IIAB 1\n"
+"Report-Msgid-Bugs-To: https://github.com/iiab/calibre-web/issues\n"
+"POT-Creation-Date: 2026-12-28 02:53+0100\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: fr\n"
+"Language-Team: fr <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#, python-format
+msgid "%(column)s: %(name)s"
+msgstr "%(column)s : %(name)s"
+
+#, python-format
+msgid "%(num)s task ahead"
+msgid_plural "%(num)s tasks ahead"
+msgstr[0] "%(num)s tâche avant celle-ci"
+msgstr[1] "%(num)s tâches avant celle-ci"
+
+msgid "A custom property with this display name already exists."
+msgstr "Une propriété personnalisée porte déjà ce nom affiché."
+
+msgid "A custom property with this label already exists."
+msgstr "Une propriété personnalisée porte déjà cet identifiant."
+
+msgid "Add a comment..."
+msgstr "Ajouter un commentaire..."
+
+msgid "All Media"
+msgstr "Tous les médias"
+
+msgid ""
+"Are you sure you want to delete this property? This will permanently delete "
+"all associated metadata for this column!"
+msgstr ""
+"Voulez-vous vraiment supprimer cette propriété ? Toutes les métadonnées de "
+"cette colonne seront définitivement supprimées !"
+
+msgid "Audio"
+msgstr "Audio"
+
+#, python-format
+msgid "Books ordered by %(column)s"
+msgstr "Livres classés par %(column)s"
+
+msgid "Calibre library path is not configured."
+msgstr "Le chemin de la bibliothèque Calibre n’est pas configuré."
+
+msgid ""
+"Calibre's calibredb binary could not be found. Configure the Calibre binaries"
+" path or install calibre."
+msgstr ""
+"Le fichier binaire calibredb de Calibre est introuvable. Indiquez le chemin "
+"des fichiers binaires de Calibre ou installez Calibre."
+
+msgid "Choice List Options"
+msgstr "Options de la liste de choix"
+
+msgid "Choice list"
+msgstr "Liste de choix"
+
+msgid "Choice list properties need at least one option."
+msgstr "Une liste de choix doit avoir au moins une option."
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "Convert covers"
+msgstr "Conversion des couvertures"
+
+msgid "Convert the covers of videos and pictures"
+msgstr "Conversion des couvertures des vidéos et des images"
+
+msgid "Create Property"
+msgstr "Créer une propriété"
+
+msgid "Custom Properties"
+msgstr "Propriétés personnalisées"
+
+msgid "Custom column values cannot contain commas."
+msgstr "Les valeurs d’une colonne personnalisée ne peuvent pas contenir de virgule."
+
+msgid ""
+"Custom properties are library-specific fields backed by Calibre custom "
+"columns. Use them for metadata such as participants, location, production "
+"notes, or other local classifications."
+msgstr ""
+"Les propriétés personnalisées sont des champs propres à cette bibliothèque, "
+"enregistrés dans des colonnes personnalisées de Calibre. Utilisez-les pour "
+"des métadonnées comme les participants, le lieu, les notes de production ou "
+"d’autres classements locaux."
+
+msgid ""
+"Custom properties are library-specific metadata fields backed by Calibre "
+"custom columns. Use them for metadata such as participants, location, or "
+"production notes."
+msgstr ""
+"Les propriétés personnalisées sont des champs de métadonnées propres à cette "
+"bibliothèque, enregistrés dans des colonnes personnalisées de Calibre. "
+"Utilisez-les pour des métadonnées comme les participants, le lieu ou les "
+"notes de production."
+
+#, python-format
+msgid "Custom property %(name)s created successfully."
+msgstr "La propriété personnalisée %(name)s a bien été créée."
+
+#, python-format
+msgid ""
+"Custom property %(name)s is used by the read status or view restriction "
+"settings and cannot be deleted. Clear those settings first."
+msgstr ""
+"La propriété personnalisée %(name)s est utilisée dans les paramètres du "
+"statut de lecture ou des restrictions d’affichage et ne peut pas être "
+"supprimée. Retirez-la d’abord de ces paramètres."
+
+#, python-format
+msgid "Custom property %(name)s updated successfully."
+msgstr "La propriété personnalisée %(name)s a bien été modifiée."
+
+msgid "Custom property deleted successfully."
+msgstr "La propriété personnalisée a bien été supprimée."
+
+msgid ""
+"Custom property is marked for deletion and will disappear after Calibre "
+"finishes."
+msgstr ""
+"La propriété personnalisée est marquée pour suppression et disparaîtra quand "
+"Calibre aura terminé."
+
+msgid "Custom property not found."
+msgstr "Propriété personnalisée introuvable."
+
+msgid "Date"
+msgstr "Date"
+
+msgid "Decimal"
+msgstr "Nombre décimal"
+
+msgid "Display Name"
+msgstr "Nom affiché"
+
+msgid "Download learning video(s) to your Internet-in-a-Box"
+msgstr "Téléchargez des vidéos éducatives dans votre Internet-in-a-Box"
+
+msgid "Download to IIAB"
+msgstr "Télécharger dans IIAB"
+
+#, python-format
+msgid "Downloading %(url)s..."
+msgstr "Téléchargement de %(url)s..."
+
+msgid "Edit Custom Property"
+msgstr "Modifier la propriété personnalisée"
+
+msgid "Enter Rating"
+msgstr "Saisir l’évaluation"
+
+msgid "Enter URL"
+msgstr "Saisir l’URL"
+
+msgid "Existing Properties"
+msgstr "Propriétés existantes"
+
+msgid "Failed to create the custom property."
+msgstr "Impossible de créer la propriété personnalisée."
+
+msgid "Failed to delete the custom property."
+msgstr "Impossible de supprimer la propriété personnalisée."
+
+msgid "Failed to update sidebar visibility"
+msgstr "Impossible de modifier l’affichage dans la barre latérale"
+
+msgid "Hide Hidden Files"
+msgstr "Masquer les fichiers cachés"
+
+msgid "Hot"
+msgstr "Populaires"
+
+msgid "Hot (Most Downloaded)"
+msgstr "Populaires (les plus téléchargés)"
+
+msgid ""
+"If this task started downloads, those that are not finished will be cancelled"
+" too."
+msgstr ""
+"Si cette tâche a lancé des téléchargements, ceux qui ne sont pas terminés "
+"seront aussi annulés."
+
+msgid "Images"
+msgstr "Images"
+
+msgid "Integer"
+msgstr "Nombre entier"
+
+msgid "Interpret as multiple values (similar to tags)"
+msgstr "Autoriser plusieurs valeurs (comme les étiquettes)"
+
+msgid "Invalid rating value"
+msgstr "Valeur d’évaluation non valide"
+
+msgid "Label"
+msgstr "Identifiant"
+
+msgid "Lowercase letters, numbers, and underscores; must start with a letter"
+msgstr "Minuscules sans accent, chiffres et tirets bas ; doit commencer par une lettre"
+
+msgid "Manage Custom Properties"
+msgstr "Gérer les propriétés personnalisées"
+
+msgid "Manage property definitions"
+msgstr "Gérer les propriétés"
+
+#, python-format
+msgid "Maximum upload size: %(size)s MB"
+msgstr "Taille maximale de téléversement : %(size)s Mo"
+
+msgid "Metadata Fetch"
+msgstr "Récupération des métadonnées"
+
+msgid "Multiple"
+msgstr "Valeurs multiples"
+
+msgid "Name"
+msgstr "Nom"
+
+msgid ""
+"New properties become available in edit metadata, content details, and "
+"advanced search after they are created."
+msgstr ""
+"Une fois créées, les nouvelles propriétés apparaissent dans l’édition des "
+"métadonnées, la page de détails et la recherche avancée."
+
+msgid "No custom properties are defined for this library yet."
+msgstr "Aucune propriété personnalisée n’est encore définie pour cette bibliothèque."
+
+msgid "No custom properties are defined yet."
+msgstr "Aucune propriété personnalisée n’est encore définie."
+
+msgid ""
+"Only the display name can be edited. To change the label or type, you must "
+"create a new property."
+msgstr ""
+"Seul le nom affiché peut être modifié. Pour changer l’identifiant ou le type,"
+" vous devez créer une nouvelle propriété."
+
+msgid "Please provide a display name."
+msgstr "Veuillez saisir le nom affiché."
+
+msgid "Please provide both a property label and display name."
+msgstr "Veuillez saisir l’identifiant et le nom affiché de la propriété."
+
+msgid "Post Comment"
+msgstr "Publier le commentaire"
+
+msgid "Property Type"
+msgstr "Type de propriété"
+
+msgid "Rating & Comments"
+msgstr "Évaluation et commentaires"
+
+#, python-format
+msgid "Read status could not set: %(error)s"
+msgstr "Impossible de définir le statut de lecture : %(error)s"
+
+msgid "Required only for choice list properties. Enter comma-separated values."
+msgstr ""
+"Nécessaire uniquement pour une liste de choix. Saisissez les valeurs séparées"
+" par des virgules."
+
+msgid "Save Changes"
+msgstr "Enregistrer les modifications"
+
+msgid ""
+"Search library-specific metadata such as participants, location, or other "
+"custom properties defined for this library."
+msgstr ""
+"Recherchez dans les métadonnées propres à cette bibliothèque, comme les "
+"participants, le lieu ou d’autres propriétés personnalisées."
+
+msgid "Show Custom Properties Section"
+msgstr "Afficher la section Propriétés personnalisées"
+
+msgid "Show Hidden Files"
+msgstr "Afficher les fichiers cachés"
+
+msgid "Sidebar"
+msgstr "Barre latérale"
+
+msgid ""
+"Sidebar visibility follows the Categories section, and new properties may "
+"require a restart when Calibre-Web runs multiple worker processes."
+msgstr ""
+"Leur affichage dans la barre latérale suit celui de la section Catégories. Si"
+" Calibre-Web utilise plusieurs processus, un redémarrage peut être nécessaire"
+" pour voir les nouvelles propriétés."
+
+msgid "Text"
+msgstr "Texte"
+
+msgid ""
+"The property label must start with a letter and use only lowercase letters, "
+"numbers, and underscores."
+msgstr ""
+"L’identifiant de la propriété doit commencer par une lettre et ne contenir "
+"que des minuscules sans accent, des chiffres et des tirets bas."
+
+msgid "The selected property type is not supported."
+msgstr "Le type de propriété choisi n’est pas pris en charge."
+
+msgid "Top Rated"
+msgstr "Les mieux notés"
+
+msgid "Type"
+msgstr "Type"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "Unread"
+msgstr "Non lu"
+
+msgid ""
+"Used as the Calibre column name and cannot be changed later. Generated from "
+"the display name, but you can edit it (required for names without Latin "
+"letters)."
+msgstr ""
+"Sert de nom de colonne dans Calibre et ne pourra plus être modifié. Il est "
+"généré à partir du nom affiché, mais vous pouvez le corriger avant de créer "
+"la propriété (obligatoire pour un nom sans lettres latines)."
+
+msgid "Video streaming via Google Drive is not implemented yet."
+msgstr "La lecture de vidéos depuis Google Drive n’est pas encore disponible."
+
+msgid "Videos"
+msgstr "Vidéos"
+
+msgid "View in Browser"
+msgstr "Voir dans le navigateur"
+
+msgid "Watch in Browser"
+msgstr "Regarder dans le navigateur"
+
+msgid "Yes/No"
+msgstr "Oui/Non"
+
+#, python-format
+msgid "calibredb did not finish within %(seconds)s seconds."
+msgstr "calibredb n’a pas terminé dans le délai de %(seconds)s secondes."
+
+#, python-format
+msgid "downloading %(media_url)s..."
+msgstr "téléchargement de %(media_url)s..."
+
