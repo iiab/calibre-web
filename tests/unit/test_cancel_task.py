@@ -79,7 +79,7 @@ def box(tmp_path, monkeypatch):
     shelves, library = [], []
     monkeypatch.setattr(metadata_extract.TaskMetadataExtract, "_create_shelf", lambda *args: shelves.append(args))
     monkeypatch.setattr(download.TaskDownload, "_add_to_library",
-                        lambda task, file, **about: library.append(file) or (1, "Lesson", str(tmp_path)))
+                        lambda task, file, **about: library.append(file) or (1, "Lesson", str(tmp_path), []))
     (tmp_path / "last").write_text(LAST.format(box=tmp_path))
     (tmp_path / "list.py").write_text(LIST_COURSE)
 
@@ -204,7 +204,7 @@ def test_video_on_its_way_into_the_library_arrives(box, monkeypatch):
         cancel(task)
         task.cancel()  # as its playlist's row does
         seen.append(task.stat)
-        return 1, "Lesson", str(box.path)
+        return 1, "Lesson", str(box.path), []
 
     monkeypatch.setattr(download.TaskDownload, "_add_to_library", add_to_library)
     task = add(new_download())

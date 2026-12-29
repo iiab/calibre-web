@@ -266,13 +266,14 @@ def move_mediafile(requested_file, **reported):
         helper.add_book_to_thumbnail_cache(book_id)
 
         book_path = db_book.path
+        languages = [language.lang_code for language in db_book.languages]
 
     except (OperationalError, IntegrityError, StaleDataError) as e:
         calibre_db.session.rollback()
         log.error_or_exception("Database error: {}".format(e))
         raise
 
-    return book_id, title, os.path.join(config.config_calibre_dir, book_path)
+    return book_id, title, os.path.join(config.config_calibre_dir, book_path), languages
 
 
 @editbook.route("/admin/book/convert/<int:book_id>", methods=['POST'])
@@ -1507,11 +1508,11 @@ def edit_book_languages(languages, book, upload_mode=False, invalid=None):
             # With a wrong name, the book keeps its languages
             return False
         # ToDo: Not working correct
-        # A download keeps the language its site reports
-        if upload_mode and len(input_l) == 1 and not g.get("media_task"):
+        # A download keeps the language its site reports. Without one, it takes the user's as an upload does
+        if upload_mode and (not input_l or len(input_l) == 1 and not g.get("media_task")):
             # If the language of the file is excluded from the users view, it's not imported, to allow the user to view
             # the book it's language is set to the filter language
-            if input_l[0] != current_user.filter_language() and current_user.filter_language() != "all":
+            if input_l != [current_user.filter_language()] and current_user.filter_language() != "all":
                 shown = calibre_db.session.query(db.Languages). \
                     filter(db.Languages.lang_code == current_user.filter_language()).first()
                 input_l = [shown.lang_code] if shown else isoLanguages.get_valid_language_codes_from_code(

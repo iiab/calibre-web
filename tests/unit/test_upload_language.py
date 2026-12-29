@@ -65,6 +65,17 @@ def test_upload_keeps_its_language_when_its_user_shows_it(library, monkeypatch, 
     assert upload(library, monkeypatch, "eng", shown=shown) == ["eng"]
 
 
+@pytest.mark.parametrize("language", ["", ",", "xx"], ids=["none", "a comma", "no language"])
+@pytest.mark.parametrize("shown, languages", [("deu", ["deu"]), ("all", []), ("en_", []), ("", []), (None, [])])
+def test_upload_without_a_language_takes_the_shown_one(library, monkeypatch, language, shown, languages):
+    assert upload(library, monkeypatch, language, shown=shown) == languages
+    assert languages_in(library) == languages
+
+
+def test_upload_in_several_languages_keeps_them(library, monkeypatch):
+    assert sorted(upload(library, monkeypatch, "eng,fra", shown="deu")) == ["eng", "fra"]
+
+
 def test_upload_keeps_its_language_when_the_shown_one_is_no_language(library, monkeypatch):
     upload(library, monkeypatch, "eng", shown="all")
 

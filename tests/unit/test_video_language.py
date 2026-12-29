@@ -12,12 +12,14 @@ from types import SimpleNamespace
 import pytest
 from babel import Locale
 from flask import g
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 import cps
 
 cps.cli_param.gd_path = os.devnull
 
-from cps import app, editbooks
+from cps import app, db, editbooks, helper
 from cps.constants import BookMeta
 from cps.services.worker import STAT_FAIL, STAT_FINISH_SUCCESS
 from cps.tasks import download
@@ -194,14 +196,16 @@ def test_book_takes_the_language_in_the_record_of_the_video(tmp_path, monkeypatc
 
     def add_to_library(self, requested_file, **reported):
         handed.append((requested_file, reported["languages"]))
-        return 7, "A lesson", str(book)
+        return 7, "A lesson", str(book), [code] if code else []
 
     monkeypatch.setattr(download, "process_open", downloaded)
     monkeypatch.setattr(download.TaskDownload, "_add_to_library", add_to_library)
+    monkeypatch.setattr(download, "book_message", lambda text, link, *book: book)
     task = download.TaskDownload("Downloading", VIDEO, "lise", None, 8, "not_live")
     task.run(None)
 
     assert handed == [(str(film), code)]
+    assert task.message == (7, "A lesson", [code] if code else [])
     assert os.listdir(tmp_path / "temp") == []
     assert task.stat == STAT_FINISH_SUCCESS
 
@@ -251,14 +255,14 @@ def test_download_task_adds_the_book_with_its_language(monkeypatch):
 
     def move_mediafile(requested_file, **reported):
         seen.update(file=requested_file, reported=reported, media_task=g.get("media_task"))
-        return 7, "A lesson", "/library/A lesson (7)"
+        return 7, "A lesson", "/library/A lesson (7)", ["fra"]
 
     monkeypatch.setattr(download.ub, "init_db_thread", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(download, "task_user", lambda ub_session, name: SimpleNamespace(name=name))
     monkeypatch.setattr(editbooks, "move_mediafile", move_mediafile)
     task = download.TaskDownload("Downloading", VIDEO, "lise", None, 8, "not_live")
 
-    assert task._add_to_library("/downloads/lesson.mp4", languages="fra")[0] == 7
+    assert task._add_to_library("/downloads/lesson.mp4", languages="fra") == (7, "A lesson", "/library/A lesson (7)", ["fra"])
     assert seen == {"file": "/downloads/lesson.mp4", "reported": {"languages": "fra"}, "media_task": True}
 
 
@@ -289,6 +293,34 @@ def language_of_new_book(tmp_path, monkeypatch, of_the_file, **reported):
     return made_with
 
 
+@pytest.mark.parametrize("reported, shown, filed_under", [
+    ("", "fra", ["fra"]), ("", "all", []), ("deu", "fra", ["deu"]), ("deu", "all", ["deu"]),
+])
+def test_download_says_what_its_book_is_filed_under(tmp_path, monkeypatch, reported, shown, filed_under):
+    film = tmp_path / "lesson.mp4"
+    film.write_bytes(b"film")
+    meta = BookMeta(file_path=str(film), extension=".mp4", title="A lesson", author="A channel", cover=None,
+                    description="", tags="", series="", series_id="", languages="", publisher="", pubdate="", identifiers=[])
+    engine = create_engine("sqlite://", execution_options={"schema_translate_map": {"calibre": None}})
+    db.Base.metadata.create_all(engine)
+    monkeypatch.setattr(download.ub, "init_db_thread", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(download, "task_user", lambda ub_session, name: SimpleNamespace(filter_language=lambda: shown))
+    monkeypatch.setattr(editbooks, "file_handling_on_upload", lambda requested_file: (meta, None))
+    monkeypatch.setattr(editbooks, "prepare_authors_on_upload", lambda title, author: (author, [author], db.Authors(author, author)))
+    monkeypatch.setattr(editbooks, "config", SimpleNamespace(config_calibre_dir=str(tmp_path)))
+    monkeypatch.setattr(editbooks, "move_coverfile", lambda meta, book: None)
+    for name, result in {"get_valid_filename": "name", "update_dir_structure": None, "add_book_to_thumbnail_cache": None}.items():
+        monkeypatch.setattr(helper, name, lambda *args, result=result, **kwargs: result)
+    monkeypatch.setattr(editbooks, "get_locale", lambda: Locale.parse("en"))
+    with Session(engine) as session:
+        monkeypatch.setattr(editbooks, "calibre_db", SimpleNamespace(
+            session=session, create_functions=lambda config: None, set_metadata_dirty=lambda book_id: None))
+        task = download.TaskDownload("Downloading", VIDEO, "lise", None, 8, "not_live")
+        assert task._add_to_library(str(film), languages=reported)[3] == filed_under
+        assert [row.lang_code for row in session.query(db.Books).one().languages] == filed_under
+    engine.dispose()
+
+
 def test_downloaded_file_becomes_a_book_in_the_reported_language(tmp_path, monkeypatch):
     assert language_of_new_book(tmp_path, monkeypatch, "", languages="fra") == ["fra"]
 
@@ -317,6 +349,10 @@ def add_languages(monkeypatch, languages, task):
 
 def test_download_keeps_its_language_when_its_user_filters_by_another(monkeypatch):
     assert add_languages(monkeypatch, "eng", task=True) == [["eng"]]
+
+
+def test_download_without_a_language_takes_the_one_its_user_filters_by(monkeypatch):
+    assert add_languages(monkeypatch, "", task=True) == [["fra"]]
 
 
 def test_upload_still_takes_the_language_its_user_filters_by(monkeypatch):

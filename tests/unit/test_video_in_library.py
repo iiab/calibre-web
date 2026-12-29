@@ -3,6 +3,8 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
+from flask import Flask
+from flask_babel import Babel
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -13,6 +15,7 @@ cps.cli_param.gd_path = os.devnull
 from cps import constants, editbooks, ub
 from cps.services.worker import STAT_FINISH_SUCCESS
 from cps.tasks import download, metadata_extract
+from cps.tasks_status import task_text
 
 VIDEO = "https://www.youtube.com/watch?v=abc"
 PLAYLIST = "https://www.youtube.com/playlist?list=PL1"
@@ -46,15 +49,23 @@ def downloads(tmp_path, monkeypatch):
         conn.execute("INSERT INTO media (path) VALUES (?)", (VIDEO,))
         # another video whose address begins the same way
         conn.execute("INSERT INTO media (path, webpath, size) VALUES (?, ?, 5)", (str(other), VIDEO + "d&timestamp=1798231350"))
-    books = {7: SimpleNamespace(id=7, title="A <lesson>", path="Channel/A lesson (7)",
+    books = {7: SimpleNamespace(id=7, title="A <lesson>", path="Channel/A lesson (7)", languages=[SimpleNamespace(lang_code="deu")],
                                 data=[SimpleNamespace(name="A lesson - Channel", format="MP4")]),
-             8: SimpleNamespace(id=8, title="Another", path="Channel/Another (8)",
+             8: SimpleNamespace(id=8, title="Another", path="Channel/Another (8)", languages=[],
                                 data=[SimpleNamespace(name="Another - Channel", format="MP4")])}
     for module in (download, metadata_extract):
         monkeypatch.setattr(module, "XKLB_DB_FILE", database)
     monkeypatch.setattr(download.config, "config_calibre_dir", str(tmp_path), raising=False)
     monkeypatch.setattr(download.db, "CalibreDB", lambda app: SimpleNamespace(get_book=lambda i: books.get(i)))
     return SimpleNamespace(database=database, books=books, file=file)
+
+
+def read(message, locale):
+    """A task's message as the Tasks page shows it to someone who reads this language"""
+    page = Flask("page")
+    Babel(page, default_translation_directories=os.path.join(constants.BASE_DIR, "cps/translations"), locale_selector=lambda: locale)
+    with page.test_request_context():
+        return task_text(message)
 
 
 def pending(database):
@@ -78,10 +89,24 @@ def test_video_in_the_library_is_linked_and_shelved_once(session, downloads, mon
         task.run(None)
         assert task.stat == STAT_FINISH_SUCCESS
         assert task.error is None
-        assert '<a href="book/7">A &lt;lesson&gt;</a>' in task.message
+        assert read(task.message, "en").endswith('<a href="book/7">A &lt;lesson&gt;</a><br>Language: German')
 
     assert [(row.book_id, row.order) for row in session.query(ub.BookShelf)] == [(3, 4), (7, 5)]
     assert pending(downloads.database) == []
+
+
+@pytest.mark.parametrize("languages, locale, named", [
+    (["fra"], "en", "Language: French"),
+    (["fra"], "fr", "Langue : Français"),
+    (["eng", "fra"], "de", "Sprache: Englisch, Französisch"),
+    (["qaa"], "en", "Language: qaa"),  # a code without a name
+    ([], "en", "Language: None"),
+    ([], "de", "Sprache: Keine"),
+])
+def test_message_names_the_language_of_the_book_in_its_readers_words(languages, locale, named):
+    link = download.url_link(VIDEO)
+    message = download.book_message("Successfully downloaded {} to", link, 7, "A <lesson>", languages)
+    assert read(message, locale) == f'Successfully downloaded {link} to <br><br><a href="book/7">A &lt;lesson&gt;</a><br>{named}'
 
 
 def test_video_is_found_under_its_edited_title_and_author(session, downloads, tmp_path):
@@ -190,8 +215,8 @@ class Course:
         path = f"Teacher/{lesson} ({book_id})"
         (self.library / path).mkdir(parents=True)
         os.rename(file, self.library / path / f"{lesson}.mp4")
-        self.downloads.books[book_id] = SimpleNamespace(id=book_id, title=lesson, path=path, data=[SimpleNamespace(name=lesson, format="MP4")])
-        return book_id, lesson, str(self.library / path)
+        self.downloads.books[book_id] = SimpleNamespace(id=book_id, title=lesson, path=path, languages=[], data=[SimpleNamespace(name=lesson, format="MP4")])
+        return book_id, lesson, str(self.library / path), []
 
     def request(self, *lessons):
         self.shelf_id, _ = request_shelf(self.downloads, PLAYLIST, "Course")
