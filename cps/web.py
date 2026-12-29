@@ -1138,7 +1138,7 @@ def author_list():
         author_copy = [(SimpleNamespace(id=author.id, name=author.name.replace('|', ','), sort=author.sort), count)
                        for author, count in entries]
         return render_title_template('list.html', entries=author_copy, folder='web.books_list', charlist=char_list,
-                                     title="Authors", page="authorlist", data='author', order=order_no)
+                                     title=_("Authors"), page="authorlist", data='author', order=order_no)
     else:
         abort(404)
 

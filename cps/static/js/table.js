@@ -533,6 +533,8 @@ $(function() {
             ratingEditableFields.push($(this).attr("data-field"));
         }
         if ($(this).attr("data-edit")) {
+            // The table writes this title into an attribute as it is, and a property's name can hold a quote
+            $(this).attr("data-editable-title", _.escape($(this).attr("data-editable-title")));
             element = {
                 editable: {
                     mode: "inline",

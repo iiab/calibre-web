@@ -1,6 +1,6 @@
 {% extends theme("layout.html") %}
 {% block body %}
-<h1 class="{{page}}">{{_(title)}}</h1>
+<h1 class="{{page}}">{{title}}</h1>
 
     <div class="filterheader list-filterheader d-block mb-3">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

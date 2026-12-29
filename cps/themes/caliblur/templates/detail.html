@@ -299,7 +299,7 @@
 
                 {% for c in cc %}
                     {% if entry['custom_column_' ~ c.id]|length > 0 %}
-                        <div class="real_custom_columns">
+                        <div class="real_custom_columns" data-name="{{ c.name }}">
                             {{ c.name }}:
                             {% for column in entry['custom_column_' ~ c.id] %}
                                 {% if c.datatype == 'rating' %}

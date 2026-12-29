@@ -76,9 +76,11 @@ if ($("body.book").length > 0) {
 
     // Metadata Fields - Publishers, Published, Languages and Custom
     $('.publishers, .publishing-date, .real_custom_columns, .languages').each(function () {
-        var splitText = $(this).text().split(':');
-        var label = splitText.shift().trim();
-        var value = splitText.join(':').trim();
+        var text = $(this).text().trim();
+        // The name of a custom property can hold a colon of its own
+        var colon = text.indexOf(':', ($(this).attr('data-name') || '').trim().length);
+        var label = text.slice(0, colon).trim();
+        var value = document.createTextNode(text.slice(colon + 1).trim());
         // Preserve Links
         if ($(this).find('a').length) {
             value = $(this).find('a').first().removeClass();
@@ -86,7 +88,7 @@ if ($("body.book").length > 0) {
         if ($(this).find('.bi').length) {
             value = $(this).find('.bi').clone();
         }
-        $(this).html('<span>' + label + '</span><span></span>').find('span').last().append(value);
+        $(this).empty().append($('<span>').text(label), $('<span>').append(value));
     });
 
     $(".book-meta h2:first").clone()

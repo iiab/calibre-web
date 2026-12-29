@@ -2,7 +2,7 @@
 {% extends theme("layout.html") %}
 {% block body %}
 <div class="discover caliblur-index">
-  <h2 class="{{page}}">{{_(title)}}</h2>
+  <h2 class="{{page}}">{{title}}</h2>
   <div class="filterheader caliblur-filterheader d-none d-sm-block">
     {% if entries.__len__() and data == 'author' %}
       <div id="sort_name" class="btn btn-primary"><b>B,A <-> A B</b></div>
