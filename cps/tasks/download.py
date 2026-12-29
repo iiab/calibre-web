@@ -9,7 +9,7 @@ import sys
 from contextlib import closing
 from tempfile import NamedTemporaryFile
 from datetime import datetime
-from flask_babel import lazy_gettext as N_, gettext as _
+from flask_babel import get_locale, lazy_gettext as N_, gettext as _, LazyString
 from datetime import timezone
 from flask import g
 from markupsafe import escape, Markup
@@ -17,7 +17,7 @@ from cps import app, config, db, isoLanguages, ub
 
 from cps.constants import XKLB_DB_FILE, EXTENSIONS_VIDEO, LB_WRAPPER
 from cps.file_helper import get_temp_dir
-from cps.services.worker import STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
+from cps.services.worker import STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING, TaskMarkup
 from cps.subproc_wrapper import process_open
 from cps.tasks.process_task import ProcessTask
 from .. import logger
@@ -310,10 +310,8 @@ class TaskDownload(ProcessTask):
                                 or book_language(video_record.get("video_language")))
                     reported = {"author": video_author(video_record), "publisher": video_publisher(video_record),
                                 "pubdate": video_date(video_record)} if video_record else {}
-                    book_id, book_title, new_video_path = self._add_to_library(requested_file, languages=language, **reported)
-                    # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
-                    file_downloaded = Markup('<a href="book/{}">{}</a>').format(book_id, book_title)
-                    self.message = Markup("Successfully downloaded {} to <br><br>{}").format(self.media_url_link, file_downloaded)
+                    book_id, book_title, new_video_path, filed_under = self._add_to_library(requested_file, languages=language, **reported)
+                    self.message = book_message("Successfully downloaded {} to", self.media_url_link, book_id, book_title, filed_under)
                     new_video_path = find_downloaded_video(new_video_path)
                     if not new_video_path:
                         self._set_failure(Markup("{} failed to download: Calibre-Web did not receive a video file.").format(self.media_url_link))
@@ -366,12 +364,12 @@ class TaskDownload(ProcessTask):
             self._add_to_shelf(ub_session, book[0])
         finally:
             ub_session.close()
-        self.message = Markup('{} is already in the library as <br><br><a href="book/{}">{}</a>').format(self.media_url_link, *book)
+        self.message = book_message("{} is already in the library as", self.media_url_link, *book)
         log.info("%s is already in the library as book %s", self.media_url, book[0])
         return True
 
     def _downloaded_book(self, conn):
-        """The id and title of the book that holds this video's file, by the row an earlier download left"""
+        """The id, title and languages of the book that holds this video's file, by the row an earlier download left"""
         rows = conn.execute(
             "SELECT path, size FROM media WHERE instr(webpath, ? || '&timestamp=') = 1 AND path NOT LIKE 'http%' ORDER BY id DESC",
             (self.media_url,),
@@ -383,7 +381,7 @@ class TaskDownload(ProcessTask):
                 for data in book.data if book else ():
                     file = os.path.join(config.config_calibre_dir, book.path, f"{data.name}.{data.format.lower()}")
                     if os.path.isfile(file) and os.path.getsize(file) == size:
-                        return book.id, book.title
+                        return book.id, book.title, [language.lang_code for language in book.languages]
         return None
 
     def _places_in_playlist(self):
@@ -436,11 +434,11 @@ class TaskDownload(ProcessTask):
             with app.test_request_context():
                 g._login_user = user  # the upload code reads current_user
                 g.media_task = True
-                book_id, book_title, book_path = move_mediafile(requested_file, **reported)
+                book_id, book_title, book_path, filed_under = move_mediafile(requested_file, **reported)
             self._add_to_shelf(ub_session, book_id)
         finally:
             ub_session.close()
-        return book_id, book_title, book_path
+        return book_id, book_title, book_path, filed_under
 
     def read_error_from_database(self):
         """Read the error from the database"""
@@ -465,6 +463,18 @@ def url_link(url):
     if re.match(r"https?://", url, re.IGNORECASE):
         return Markup('<a href="{0}" target="_blank">{0}</a>').format(url)
     return escape(url)
+
+
+def book_message(text, media_url_link, book_id, book_title, languages):
+    """What the Tasks page says of a video in the library. It names the language of the book, in the words of whoever reads
+    it, since a user who shows only books in another one doesn't find it"""
+    def message():
+        names = isoLanguages.get_language_names(get_locale())
+        filed_under = ", ".join(names.get(code, code) for code in languages) or _("None")
+        # A link relative to the Tasks page, which sits at the top of Calibre-Web's address
+        return Markup(text + ' <br><br><a href="book/{}">{}</a><br>{}').format(
+            media_url_link, book_id, book_title, _("Language: %(name)s", name=filed_under))
+    return TaskMarkup(LazyString(message))
 
 
 def guest_user(ub_session):

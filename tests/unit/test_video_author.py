@@ -142,7 +142,7 @@ def test_download_hands_over_what_the_record_names(tmp_path, monkeypatch, record
 
     def add_to_library(self, requested_file, **reported):
         handed.update(reported)
-        return 7, "A lesson", str(tmp_path)
+        return 7, "A lesson", str(tmp_path), []
 
     monkeypatch.setattr(download, "XKLB_DB_FILE", str(database))
     monkeypatch.setattr(download, "get_temp_dir", lambda: str(tmp_path))
