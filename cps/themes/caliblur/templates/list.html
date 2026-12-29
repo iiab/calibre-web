@@ -25,7 +25,7 @@
   {% if page == 'serieslist' %}
     <i class="serieslist-icon bi bi-bookmark" aria-hidden="true"></i>
   {% endif %}
-  <h2 class="{{ page }}">{{ _(title)|replace(':', ' —')|replace("'", "") }}</h2>
+  <h2 class="{{ page }}">{{ title }}</h2>
 
   <div class="filterheader caliblur-filterheader d-none d-sm-block">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
