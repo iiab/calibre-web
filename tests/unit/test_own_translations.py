@@ -5,10 +5,11 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 import pytest
-from babel.messages.mofile import read_mo
+from babel.messages.mofile import read_mo, write_mo
 from babel.messages.pofile import read_po
 from flask import Flask
 from flask_babel import get_translations, gettext
+from jinja2 import Environment
 
 import cps
 
@@ -78,7 +79,7 @@ def test_the_files_of_a_language_agree(language):
     assert script().words(compiled) == script().translated(source)
     for message in source:
         if message.id:
-            assert not list(message.check(source)), message.id
+            assert not any(script().forms(message.string)) or not script().mistakes(message, source), message.id
     assert source.num_plurals == read(THEIRS / language / "LC_MESSAGES/messages.po").num_plurals
 
 
@@ -94,7 +95,14 @@ def tree(tmp_path):
     write("cps/themes/standard/templates/page.html", "{{ _('Watch') }}")
     write("cps/translations/ru/LC_MESSAGES/messages.po", 'msgid ""\nmsgstr ""\n"Language: ru\\n"\n'
           '"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n<5 ? 1 : 2);\\n"\n')
+    compile_theirs(tmp_path)
     return tmp_path
+
+
+def compile_theirs(root):
+    theirs = root / "cps/translations/ru/LC_MESSAGES/messages.po"
+    with open(theirs.with_suffix(".mo"), "wb") as file:
+        write_mo(file, read(theirs))
 
 
 def state(folder):
@@ -182,4 +190,93 @@ def test_a_word_stays_until_janeczku_has_translated_it(tree):
     with open(tree / "cps/translations/ru/LC_MESSAGES/messages.po", "a", encoding="utf-8") as file:
         file.write('\nmsgid "Videos"\nmsgstr "Видеозаписи"\n')
     script().update(tree)
+    # the pages read his .mo file, which doesn't have it yet
+    assert "Видео" in russian.read_text(encoding="utf-8")
+
+    compile_theirs(tree)
+    script().update(tree)
     assert "Видео" not in russian.read_text(encoding="utf-8")
+
+
+def show(translation, word, **values):
+    """A page with this word, drawn as Calibre-Web draws it."""
+    page = Environment(extensions=["jinja2.ext.i18n"])
+    page.install_gettext_callables(lambda text: translation, lambda *text: translation, newstyle=True)
+    return page.from_string("{{ _(word, **values) }}").render(word=word, values=values)
+
+
+@pytest.mark.parametrize("word, translation, shown", [
+    ("Up to %(size)s MB", "До %(size)s МБ", "До 5 МБ"),
+    ("Up to %(size)s MB", "100 %% из %(size)s МБ", "100 % из 5 МБ"),
+    ("Up to %(size)s MB", "%%(size)s, %(size)s", "%(size)s, 5"),
+    ("Up to %(size)s MB", "%%(size)s%(", None),
+    ("Up to %(size)s MB", "До %(size) МБ", None),
+    ("Up to %(size)s MB", "До % (size)s МБ", None),
+    ("Up to %(size)s MB", "До %(size)s МБ, 100%", None),
+    ("Up to %(size)s MB", "До %(size)s МБ (100 %)", None),
+    ("Watch", "100 % видео", None),
+])
+def test_the_script_leaves_out_a_translation_that_would_stop_its_page(tree, capsys, word, translation, shown):
+    page = tree / "cps/themes/standard/templates/page.html"
+    page.write_text("{{ _('Up to %(size)s MB', size=5) }}{{ _('Watch') }}")
+    script().update(tree, ["ru"])
+    russian = tree / "cps/translations_iiab/ru/LC_MESSAGES/messages.po"
+    fill_in(russian, word, translation)
+    capsys.readouterr()
+
+    script().update(tree)
+
+    compiled = script().words(read(russian.with_suffix(".mo"), read_mo))
+    if shown:
+        assert (compiled, show(translation, word, size=5)) == ({word: translation}, shown)
+    else:
+        assert (compiled, "ru: left out" in capsys.readouterr().out) == ({}, True)
+        with pytest.raises((ValueError, TypeError)):
+            show(translation, word, size=5)
+    assert translation in russian.read_text(encoding="utf-8")
+
+
+def test_a_percent_sign_stays_plain_where_the_english_word_has_a_plain_one(tree):
+    """The code shows such a word as it is, without values to fill in."""
+    (tree / "cps/web.py").write_text('_("100% yours")')
+    script().update(tree, ["ru"])
+    russian = tree / "cps/translations_iiab/ru/LC_MESSAGES/messages.po"
+    fill_in(russian, "100% yours", "100 % ваше")
+
+    script().update(tree)
+
+    assert script().words(read(russian.with_suffix(".mo"), read_mo)) == {"100% yours": "100 % ваше"}
+
+
+def test_the_script_stops_at_a_template_it_cannot_read(tree):
+    script().update(tree, ["ru"])
+    before = state(tree / "cps/translations_iiab")
+    (tree / "cps/themes/standard/templates/page.html").write_text("{{ _('Watch') }}\n{% if %}")
+
+    with pytest.raises(SystemExit, match="templates/page.html, line 2"):
+        script().update(tree, ["ru"])
+
+    assert state(tree / "cps/translations_iiab") == before
+
+
+def test_a_word_that_gains_or_loses_its_plural_is_listed_again(tree):
+    script().update(tree, ["ru"])
+    russian = tree / "cps/translations_iiab/ru/LC_MESSAGES/messages.po"
+    fill_in(russian, "Videos", "Видео")
+    code = tree / "cps/web.py"
+    code.write_text('_("Books"); ngettext("Videos", "%(num)s videos", 2); lazy_gettext("Audio"); _("%(num)s task")\n')
+
+    script().update(tree, ["ru"])
+
+    words = script().words(read(russian))
+    assert words[("Videos", "%(num)s videos")] == ("", "", "")
+    assert words["%(num)s task"] == ""
+    assert "Videos" not in words and ("%(num)s task", "%(num)s tasks") not in words
+
+
+def test_a_plural_of_a_word_that_janeczku_has_without_one_is_listed(tree):
+    (tree / "cps/web.py").write_text('_("Videos"); ngettext("Books", "%(num)s books", 2)')
+
+    script().update(tree)
+
+    assert ("Books", "%(num)s books") in script().words(read(tree / "cps/translations_iiab/messages.pot"))

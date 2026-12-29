@@ -161,7 +161,7 @@ msgid "Edit Custom Property"
 msgstr "Modifier la propriété personnalisée"
 
 msgid "Enter Rating"
-msgstr "Insérer l’évaluation"
+msgstr "Saisir l’évaluation"
 
 msgid "Enter URL"
 msgstr "Saisir l’URL"
