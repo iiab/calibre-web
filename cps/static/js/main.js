@@ -1086,6 +1086,10 @@ $(function() {
 
     // scrolling through a long list changes the address, and the list starts again from its top
     var address = location.href;
+    function startAgain() {
+        window.history.replaceState({}, null, address);
+        location.reload();
+    }
     $("#square_covers").click(function() {
         var square = $(this).attr("aria-pressed") !== "true";
         $.ajax({
@@ -1096,8 +1100,14 @@ $(function() {
             data: JSON.stringify({covers: {square: square}}),
             success: function success() {
                 window.sessionStorage.setItem("squareCovers", square);
-                window.history.replaceState({}, null, address);
-                location.reload();
+                startAgain();
+            },
+            // most likely the page was open for over an hour and its CSRF token has expired: a new page has a new one
+            error: function error(xhr) {
+                // without an answer, as when the Wi-Fi is gone, loading would take away the page that is there
+                if (xhr.status) {
+                    startAgain();
+                }
             }
         });
     });

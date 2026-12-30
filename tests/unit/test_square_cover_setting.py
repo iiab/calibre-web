@@ -215,7 +215,9 @@ def test_each_theme_has_the_switch_and_names_it_on_the_page(theme):
     with open(os.path.join(folder, "layout.html")) as f:
         body = re.search(r"<body class=\"(.*?)\"[ >]", f.read()).group(1)
 
-    assert settings.count('type="checkbox" name="config_square_covers"') == 1
+    box = re.findall(r'<input type="checkbox" name="config_square_covers"(.*?)>\n', settings)
+    assert len(box) == 1 and 'aria-describedby="square_covers_help"' in box[0]
+    assert settings.count('id="square_covers_help"') == 1, "Expected the box to say who it is for"
     for on in (True, False):
         names = cps.app.jinja_env.from_string(body).render(square_covers=lambda: on, page="index")
         assert ("square-covers" in names.split()) is on

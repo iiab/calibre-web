@@ -39,6 +39,6 @@
     {%- set on = square_covers() -%}
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button id="square_covers" type="button" class="btn btn-primary{% if on %} active{% endif %}" aria-pressed="{{ 'true' if on else 'false' }}" aria-label="{{_('Square covers')}}" title="{{_('Square covers')}}" data-bs-toggle="tooltip">
-        <span class="bi bi-grid{% if on %}-fill{% endif %}" aria-hidden="true"></span> <span class="d-md-none">{{_('Square covers')}}</span>
+        <span class="bi bi-grid{% if on %}-fill{% endif %}" aria-hidden="true"></span> <span class="d-md-none d-xl-inline">{{_('Square covers')}}</span>
     </button>
 {%- endmacro %}

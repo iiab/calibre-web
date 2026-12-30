@@ -28,3 +28,13 @@ Feature: Square covers
             | person             |
             | an admin           |
             | a guest on a phone |
+
+    Scenario: Press the button on a page that was open for over an hour
+        Given Calibre-Web is running and I am logged in as admin
+        And the first page shows a book
+        And I browse as an admin
+        And the page has been open for over an hour
+        When I press the button for square covers, which loads the page again
+        And I press the button for square covers
+
+        Then each cover on the first page sits whole in a square, over a blurred copy of itself

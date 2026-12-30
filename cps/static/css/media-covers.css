@@ -76,7 +76,7 @@ body:not(.blur) .container-fluid .book .cover img.kind-image ~ .read {
   object-fit: contain;
 }
 
-/* With "Use square covers" on (body.square-covers), each cover sits whole in a square, over a blurred copy of
+/* With "Square covers" on (body.square-covers), each cover sits whole in a square, over a blurred copy of
    itself that fills the rest. The pictures then have no kind, so the rules above leave them alone. */
 .square-cover {
   position: relative;

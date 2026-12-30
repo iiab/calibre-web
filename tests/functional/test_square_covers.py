@@ -11,6 +11,8 @@ from pytest_bdd import (
     then,
     when,
 )
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.support.ui import WebDriverWait
 
 from tests.functional.conftest import login_if_not_logged_in, visit_website
 
@@ -82,6 +84,11 @@ def test_choose_square_covers_for_oneself():
     """Choose square covers for oneself"""
 
 
+@scenario("square_covers.feature", "Press the button on a page that was open for over an hour")
+def test_press_the_button_on_a_page_that_was_open_for_over_an_hour():
+    """Press the button on a page that was open for over an hour"""
+
+
 @given("Calibre-Web is running and I am logged in as admin")
 def _(browser, step_context):
     """Calibre-Web is running and I am logged in as admin"""
@@ -114,6 +121,25 @@ def _(browser, window, no_choice, person):
     if "phone" in person:
         browser.driver.set_window_size(500, 800)
     browser.visit(urljoin(browser.url, "/"))
+
+
+@given("the page has been open for over an hour")
+def _(browser):
+    """the page has been open for over an hour"""
+    browser.execute_script("""window.openForAnHour = true;
+        history.replaceState({}, null, "/page/2"); // as scrolling through a long list does
+        $(document).on("ajaxSend", (event, request) => request.setRequestHeader("X-CSRFToken", "expired"))""")
+
+
+@when("I press the button for square covers, which loads the page again")
+def _(browser):
+    """I press the button for square covers, which loads the page again"""
+    browser.find_by_id("square_covers").first.click()
+    # a browser refuses the question while it changes the page
+    WebDriverWait(browser.driver, 10, ignored_exceptions=[WebDriverException]).until(
+        lambda driver: driver.execute_script("return !window.openForAnHour && document.readyState === 'complete'"),
+        "Expected the page to load again")
+    assert "/page/" not in browser.url, "Expected the list to start again from its top"
 
 
 @when("I press the button for square covers")
