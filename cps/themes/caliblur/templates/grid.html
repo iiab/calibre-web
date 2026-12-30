@@ -3,7 +3,7 @@
 {% block body %}
 <div class="discover caliblur-index">
   <h2 class="{{page}}">{{_(title)}}</h2>
-  <div class="filterheader caliblur-filterheader d-none d-sm-block">
+  <div class="filterheader caliblur-filterheader sort-from-sm">
     {% if entries.__len__() and data == 'author' %}
       <div id="sort_name" class="btn btn-primary"><b>B,A <-> A B</b></div>
     {% endif %}
@@ -19,6 +19,7 @@
       {% endfor %}
     </div>
     <div class="update-view btn btn-primary" data-target="series_view" id="list-button" data-view="list">{{_('List')}}</div>
+    {{ image.square_covers_button() }}
   </div>
   {% if entries[0] %}
     <div id="list" class="row display-flex">

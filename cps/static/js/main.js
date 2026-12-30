@@ -1083,4 +1083,50 @@ $(function() {
             }
         });
     });
+
+    // scrolling through a long list changes the address, and the list starts again from its top
+    var address = location.href;
+    function startAgain() {
+        window.history.replaceState({}, null, address);
+        location.reload();
+    }
+    $("#square_covers").click(function() {
+        var square = $(this).attr("aria-pressed") !== "true";
+        $.ajax({
+            method:"post",
+            contentType: "application/json; charset=utf-8",
+            dataType: "json",
+            url: getPath() + "/ajax/view",
+            data: JSON.stringify({covers: {square: square}}),
+            success: function success() {
+                window.sessionStorage.setItem("squareCovers", square);
+                startAgain();
+            },
+            // most likely the page was open for over an hour and its CSRF token has expired: a new page has a new one
+            error: function error(xhr) {
+                // without an answer, as when the Wi-Fi is gone, loading would take away the page that is there
+                if (xhr.status) {
+                    startAgain();
+                }
+            }
+        });
+    });
+    // going back, a browser may show a page as it was before the change
+    function showChosenCovers() {
+        var chosen = sessionStorage.getItem("squareCovers");
+        var shown = $("#square_covers").attr("aria-pressed");
+        if (chosen && shown && chosen !== shown) {
+            location.reload();
+        }
+    }
+    if (window.performance.navigation.type === 2) {
+        showChosenCovers();
+    } else if ($("#square_covers").length) {
+        sessionStorage.setItem("squareCovers", $("#square_covers").attr("aria-pressed"));
+    }
+    $(window).on("pageshow", function(event) {
+        if (event.originalEvent.persisted) {
+            showChosenCovers();
+        }
+    });
 });

@@ -66,7 +66,7 @@
 <div class="discover load-more caliblur-index">
   <h2 class="{{title}}">{{title}}</h2>
    {% if page != 'discover' %}
-    <div class="filterheader caliblur-filterheader d-none d-md-block">
+    <div class="filterheader caliblur-filterheader sort-from-md">
       {% macro sort_url(sort_param) %}
         {%- if page.startswith('custom_column_') -%}
           {{ url_for('web.custom_property_books', column_id=page.replace('custom_column_', ''), book_id=id, sort_param=sort_param) }}
@@ -91,7 +91,10 @@
       <a data-bs-toggle="tooltip" title="{{_('Sort descending according to series index')}}" id="series_desc" class="btn btn-primary{% if order == "seriesdesc" %} active{% endif%}" href="{{ sort_url('seriesdesc') }}"><span class="bi bi-sort-numeric-down-alt"></span></a>
       {% endif %}
     {% endif %}
+      {{ image.square_covers_button() }}
     </div>
+   {% else %}
+    <div class="filterheader caliblur-filterheader sort-from-md">{{ image.square_covers_button() }}</div>
    {% endif %}
   <div class="row display-flex">
     {% if entries[0] %}

@@ -44,6 +44,11 @@
             </select>
         </div>
         <div class="form-group">
+          <input type="checkbox" name="config_square_covers" id="config_square_covers" aria-describedby="square_covers_help" {% if conf.config_square_covers %}checked{% endif %}>
+          <label for="config_square_covers">{{_('Show square covers by default')}}</label>
+          <div class="form-text text-white text-opacity-75" id="square_covers_help">{{_('For everyone who has not chosen yet. Anyone can switch with the "Square covers" button beside the sort buttons.')}}</div>
+        </div>
+        <div class="form-group">
           <label for="config_columns_to_ignore">{{_('Regular Expression for Ignoring Columns')}}</label>
           <input type="text" class="form-control" name="config_columns_to_ignore" id="config_columns_to_ignore" value="{% if conf.config_columns_to_ignore != None %}{{ conf.config_columns_to_ignore }}{% endif %}" autocomplete="off">
         </div>

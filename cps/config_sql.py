@@ -89,6 +89,7 @@ class _Settings(_Base):
                                 default=r"^(A|The|An|Der|Die|Das|Den|Ein|Eine"
                                         r"|Einen|Dem|Des|Einem|Eines|Le|La|Les|L'|Un|Une|Du|Au|Aux)(\s+|(?<='))")
     config_theme = Column(Integer, default=0)
+    config_square_covers = Column(Boolean, default=False)
 
     config_log_level = Column(SmallInteger, default=logger.DEFAULT_LOG_LEVEL)
     config_logfile = Column(String, default=logger.DEFAULT_LOG_FILE)

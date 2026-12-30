@@ -349,6 +349,7 @@ class Anonymous(AnonymousUserMixin, UserBase):
         if not flask_session['view'].get(page):
             flask_session['view'][page] = dict()
         flask_session['view'][page][prop] = value
+        flask_session.modified = True  # Flask doesn't see a change inside a nested value
 
 class User_Sessions(Base):
     __tablename__ = 'user_session'
