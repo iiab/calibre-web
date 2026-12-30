@@ -80,20 +80,22 @@ source /venv/bin/activate
 pip install -r requirements.txt
 ```
 
-5. Download the database
+5. Copy the database
 
 ```bash
-wget -O app.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/app.db
+cp defaults/app.db app.db
 ```
 
-6. Create the needed library directories, and download metadata.db
+6. Create the needed library directories, and copy metadata.db
 
 ```bash
 sudo mkdir -p /library/calibre-web
 sudo mkdir /library/downloads/
-sudo wget -O /library/calibre-web/metadata.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/metadata.db
+sudo cp defaults/metadata.db /library/calibre-web/metadata.db
+sudo cp defaults/metadata_db_prefs_backup.json /library/calibre-web/
 sudo chown user_running_calibre-web /library/calibre-web
 sudo chown user_running_calibre-web /library/calibre-web/metadata.db
+sudo chown user_running_calibre-web /library/calibre-web/metadata_db_prefs_backup.json
 sudo chown user_running_calibre-web /library/downloads/
 ```
 
