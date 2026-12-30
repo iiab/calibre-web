@@ -2,6 +2,21 @@ name: Integration tests
 run-name: Integration tests
 on: [push, pull_request]
 jobs:
+  appdb-defaults:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v6
+      - name: Create Python environment
+        shell: bash
+        run: |
+          python3 -m venv calibre-web-env
+          echo "$GITHUB_WORKSPACE/calibre-web-env/bin" >> $GITHUB_PATH
+      - name: Install Python dependencies
+        shell: bash
+        run: python -m pip install -r requirements.txt
+      - name: Check defaults/app.db matches migrations and IIAB defaults
+        run: python scripts/iiab_appdb.py refresh-default --check
   integration-test-chrome:
     runs-on: ubuntu-26.04
     steps:
