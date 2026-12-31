@@ -108,10 +108,10 @@ def exif_orientation(file_path):
 
 
 def ended(pid):
-    """Whether a process is gone, or only waits for its parent to take note"""
+    """Whether a process is gone, only waits for its parent to take note (Z), or is being cleared away (X)"""
     try:
         with open("/proc/{}/stat".format(pid)) as f:
-            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+            return f.read().rsplit(")", 1)[1].split()[0] in "ZX"
     except OSError:
         return True
 

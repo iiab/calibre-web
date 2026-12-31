@@ -12,14 +12,15 @@ from cps.tasks.download import url_link, guest_user
 from cps.constants import XKLB_DB_FILE, MAX_VIDEOS_PER_DOWNLOAD, LB_WRAPPER
 from cps.services.worker import WorkerThread
 from cps.tasks.download import DB_TIMEOUT, TaskDownload, bring_waiting_back, bring_waiting_back_or_log, has_videos, lb_wrapper_env
-from cps.services.worker import CalibreTask, STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
+from cps.services.worker import STAT_FINISH_SUCCESS, STAT_FAIL, STAT_STARTED, STAT_WAITING
 from cps.tasks.download import format_duration
 from cps.subproc_wrapper import process_open
+from cps.tasks.process_task import ProcessTask
 from .. import logger
 
 log = logger.create()
 
-class TaskMetadataExtract(CalibreTask):
+class TaskMetadataExtract(ProcessTask):
     def __init__(self, task_message, media_url, current_user_name):
         super(TaskMetadataExtract, self).__init__(task_message)
         self.message = task_message
@@ -35,6 +36,7 @@ class TaskMetadataExtract(CalibreTask):
         self.shelf_id = None
         self.unavailable = []
         self.extractor_error = None
+        self.downloads = []
 
     def _format_media_url(self, media_url):
         return media_url.split("&")[0] if "&" in media_url else media_url
@@ -44,10 +46,10 @@ class TaskMetadataExtract(CalibreTask):
         self.message = None
 
     def _execute_subprocess(self, subprocess_args):
-        self.extractor_error = None  # what the listing said is not the error of one of its videos
         try:
             # Both outputs come through one pipe, read to its end: lb-wrapper stops at a pipe that is full
-            with process_open(subprocess_args, env=lb_wrapper_env(), serr=STDOUT) as p:
+            with process_open(subprocess_args, env=lb_wrapper_env(), serr=STDOUT, new_session=True) as p:
+                self.stop_on_cancel(p)
                 p.stdout.reconfigure(errors="replace")  # the two can cut each other's long lines inside a character
                 for line in p.stdout:
                     if "[download] Downloading playlist:" in line:
@@ -58,6 +60,8 @@ class TaskMetadataExtract(CalibreTask):
                         match = re.search(r"ERROR:\s+(?:\[[^]]+\]\s+)?(?:[^:]+:\s+)?(?P<message>.+)$", line)
                         if match:
                             self.extractor_error = match.group("message").strip()
+            if self.was_cancelled():
+                return None
             if p.returncode != 0:
                 error = self.extractor_error or f"process exited with status {p.returncode}"
                 self._set_failure(Markup("{} failed: {}").format(self.media_url_link, error))
@@ -161,40 +165,22 @@ class TaskMetadataExtract(CalibreTask):
         finally:
             ub_session.close()
 
-    def _update_metadata(self, requested_urls):
-        failed_urls = []
-        subprocess_args_list = [[LB_WRAPPER, "tubeadd", requested_url] for requested_url in requested_urls.keys()]
-
-        for index, subprocess_args in enumerate(subprocess_args_list):
-            try:
-                p = self._execute_subprocess(subprocess_args)
-                if p is not None:
-                    self.progress = (index + 1) / len(subprocess_args_list)
-                else:
-                    failed_urls.append(subprocess_args[2])
-            except Exception as e:
-                log.error("An error occurred during updating the metadata of %s: %s", subprocess_args[2], e)
-                self._set_failure(f"{subprocess_args[2]} failed: {e}")
-                failed_urls.append(subprocess_args[2])
-
-        return {url: requested_urls[url] for url in requested_urls.keys()
-                if "shorts" not in url and url not in failed_urls}
-
     def _calculate_views_per_day(self, requested_urls, conn):
         now = datetime.now(timezone.utc)
         for requested_url in requested_urls.keys():
             try:
                 view_count = conn.execute("SELECT view_count FROM media WHERE path = ?", (requested_url,)).fetchone()[0]
+                requested_urls[requested_url]["views"] = view_count or 0
                 time_uploaded = datetime.fromtimestamp(conn.execute("SELECT time_uploaded FROM media WHERE path = ?", (requested_url,)).fetchone()[0], timezone.utc)
                 days_since_publish = max((now - time_uploaded).days, 1)
                 requested_urls[requested_url]["views_per_day"] = view_count / days_since_publish
             except (TypeError, ValueError, sqlite3.Error) as e:
-                # A video its site refuses, or a site without view counts: it comes after the others
+                # A video listed without its views or its day comes after the others, the most watched first
                 log.warning("No views per day for %s: %s", requested_url, e)
                 requested_urls[requested_url]["views_per_day"] = 0
 
     def _sort_and_limit_requested_urls(self, requested_urls):
-        return dict(sorted(requested_urls.items(), key=lambda item: item[1]["views_per_day"], reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
+        return dict(sorted(requested_urls.items(), key=lambda item: (item[1]["views_per_day"], item[1].get("views", 0)), reverse=True)[:min(MAX_VIDEOS_PER_DOWNLOAD, len(requested_urls))])
 
     def _add_download_tasks_to_worker(self, requested_urls):
         playlist = list(requested_urls)
@@ -203,6 +189,10 @@ class TaskMetadataExtract(CalibreTask):
                                          requested_url,
                                          self.current_user_name, self.shelf_id, duration=str(url_data["duration"]), live_status=url_data["live_status"],
                                          playlist=playlist)
+            self.downloads.append(task_download)
+            if self.was_cancelled():
+                task_download.cancel()
+                break
             WorkerThread.add(self.current_user_name, task_download)
             num_requested_urls = len(requested_urls)
             total_duration = sum(url_data["duration"] for url_data in requested_urls.values())
@@ -268,21 +258,13 @@ class TaskMetadataExtract(CalibreTask):
                 self.stat = STAT_FAIL
                 return
 
-            if self.is_playlist:
-                self._create_shelf(conn)
             # A playlist within the limit keeps its own order. A longer one keeps the videos with the most views per
-            # day, which takes a metadata lookup for every video it lists. So does a page that holds many videos
-            # without being a playlist.
+            # day. So does a page that holds many videos without being a playlist.
             if len(requested_urls) > MAX_VIDEOS_PER_DOWNLOAD:
-                requested_urls = self._update_metadata(requested_urls)
-                if not requested_urls:
-                    if not self.error:
-                        self._set_failure(Markup("{} failed: No requested URLs could be processed.").format(self.media_url_link))
-                    self.stat = STAT_FAIL
-                    return
                 self._calculate_views_per_day(requested_urls, conn)
                 requested_urls = self._sort_and_limit_requested_urls(requested_urls)
             if self.is_playlist:
+                self._create_shelf(conn)
                 conn.execute("UPDATE playlists SET path = ? WHERE path = ?", (f"{self.media_url}&timestamp={int(datetime.now().timestamp())}", self.media_url))
 
             self._add_download_tasks_to_worker(requested_urls)
@@ -298,6 +280,12 @@ class TaskMetadataExtract(CalibreTask):
     def __str__(self):
         return f"Metadata fetch task for {self.media_url}"
 
+    def cancel(self):
+        """Cancel the downloads this task has started as well. Once it has finished, only those are left to cancel"""
+        super().cancel()
+        for download in list(self.downloads):
+            download.cancel()
+
     @property
-    def is_cancellable(self):
-        return True  # Change to True if the download task should be cancellable
+    def dead(self):
+        return super().dead and all(download.dead for download in self.downloads)

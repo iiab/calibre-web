@@ -154,11 +154,13 @@ class WorkerThread(threading.Thread):
 
             self.queue.task_done()
 
-    def end_task(self, task_id):
+    def end_task(self, task_id, user=None):
+        """Cancel a task that has not ended yet. With a user, only a task of that user, and never one of the system"""
         ins = self.get_instance()
-        for __, __, __, task, __ in ins.tasks:
-            if str(task.id) == str(task_id) and task.is_cancellable:
-                task.stat = STAT_CANCELLED if task.stat == STAT_WAITING else STAT_ENDED
+        for __, owner, __, task, __ in ins.tasks:
+            if str(task.id) == str(task_id) and task.is_cancellable and not task.dead:
+                if user is None or user == owner != 'System':
+                    task.cancel()
 
 
 class TaskMarkup:
@@ -198,6 +200,9 @@ class CalibreTask:
     def is_cancellable(self):
         """Does this task gracefully handle being cancelled (STAT_ENDED, STAT_CANCELLED)?"""
         raise NotImplementedError
+
+    def cancel(self):
+        self.stat = STAT_CANCELLED if self.stat == STAT_WAITING else STAT_ENDED
 
     def start(self, *args):
         self.start_time = datetime.now(timezone.utc)

@@ -88,7 +88,7 @@ if ! printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0' > /dev/null;
     exit 1
 fi
 mapfile -d '' -t YT_DLP_EXTRA_OPTIONS < <(printf '%s' "${YT_DLP_EXTRA_OPTIONS}" | xargs -r printf '%s\0')
-YT_DLP_OPTIONS=(--write-thumbnail --live --live-from-start "-o${OUTTMPL}" "${FORMAT_OPTIONS[@]}")
+YT_DLP_OPTIONS=(--write-thumbnail --live --live-from-start "-o${OUTTMPL}" "${FORMAT_OPTIONS[@]}" "--config-locations=${SCRIPT_DIR}/yt-dlp-file-sizes.conf")
 XKLB_EXTRACTOR_CONFIG="${XKLB_EXTRACTOR_CONFIG:-}"
 TUBEADD_OPTIONS=()
 if [[ -n "${XKLB_EXTRACTOR_CONFIG}" ]]; then
@@ -106,6 +106,7 @@ VERBOSITY=(-vv)
 
 PATTERNS=(
     "downloading*"
+    "\[file sizes\]*"
     "\[https://.*\]:*"
     "\[download\] Downloading playlist:*"
 )
@@ -139,7 +140,10 @@ fi
 # Update yt-dlp if necessary; nightly is considered more stable by the devs because sites change often
 # https://old.reddit.com/r/youtubedl/comments/1lncsh8/what_are_the_drawbacks_of_nightly_version_why_not/
 # Its output goes to the log, so a failed update never shows as the task's error.
-"$SCRIPT_DIR/yt-dlp-updater" >> "$LOG_FILE" 2>&1
+# Cancel in the Tasks view sends SIGTERM to this script and to all it has started.
+# An update ignores it and goes on to its end: half of one may leave no yt-dlp.
+# The next lb-wrapper waits for it (flock), since two would write the same files.
+(trap '' TERM; exec flock "$SCRIPT_DIR/yt-dlp-updater" "$SCRIPT_DIR/yt-dlp-updater") >> "$LOG_FILE" 2>&1
 
 if ! command -v "lb"; then
     log "Error" "xklb could not be found. Please install xklb and try again."
@@ -256,12 +260,11 @@ run_xklb() {
         > >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Info" "$line"; fi; done) \
         2> >(while read -r line; do if match_pattern "$line"; then echo "$line"; else log "Debug" "$line" 1>&2; fi; done) &
     # 2024-01-11: HOW THIS WORKS...
-    # 0) xklb sends a flood of yt-dlp status message lines like "downloading  59.8%    2.29MiB/s" to STDERR.
+    # 0) xklb sends a flood of yt-dlp status message lines like "downloading  59.8%    2.29MiB/s 123456 bytes" to STDERR.
     # 1) Then, "2> >(...)" reroutes (only those raw lines!) to STDIN, instead of logging them (as "Debug" lines).
     # 2) Then, upon receiving them at STDIN, "> >(...)" again prevents (only those raw lines!) from being logged (as "Info" messages).
-    # 3) Then, cps/tasks/download.py uses an equivalent Python REGEX to flag (only these raw lines! yes a 3rd time!)
-    #    parsing them to send "percentage download progress" info along to the "Tasks" view in the web front-end:
-    #    https://github.com/iiab/calibre-web/blob/870bf6d35f890712f44ce711f3f8f6b541ccf1fe/cps/tasks/download.py#L46
+    # 3) Then, VideoProgress in cps/tasks/download.py parses them (yes a 3rd time!) and the "[file sizes]" line before
+    #    them, to send "percentage download progress" info along to the "Tasks" view in the web front-end.
 
     # Wait for background process to complete
     wait $!
