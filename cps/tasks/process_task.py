@@ -72,7 +72,8 @@ class ProcessTask(CalibreTask):
                     if not process.name.isdigit():
                         continue
                     try:
-                        with open(os.path.join(process.path, "stat")) as stat_file:
+                        # A name is cut at 15 bytes, maybe inside a letter
+                        with open(os.path.join(process.path, "stat"), errors="replace") as stat_file:
                             fields = stat_file.read().rsplit(")", 1)[1].split()
                         if fields[2] == str(process_group) and fields[0] not in "ZX":
                             return True

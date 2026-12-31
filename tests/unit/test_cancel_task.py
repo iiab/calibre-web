@@ -378,6 +378,25 @@ class Pass(worker.CalibreTask):
             self._handleSuccess()
 
 
+def test_process_check_ignores_a_name_cut_inside_a_letter(tmp_path, monkeypatch):
+    (tmp_path / "stat").write_bytes(b"123 (bad\xff) S 1 999 1 0 -1")
+
+    class Process:
+        name = "123"
+        path = str(tmp_path)
+
+    class Scan:
+        def __enter__(self):
+            return iter([Process()])
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(process_task.os, "scandir", lambda path: Scan())
+
+    assert process_task.ProcessTask._process_group_is_alive(999)
+
+
 def test_other_tasks_end_as_before(box):
     first, second, third = (add(Pass("")) for _ in range(3))
     wait_until(lambda: first.stat == STAT_STARTED)
