@@ -38,7 +38,7 @@ runs:
         sudo chown runner /var/log/calibre-web/calibre-web.log
     - name: Execute Calibre-Web in background
       shell: bash
-      run: nohup python3 cps.py &
+      run: XKLB_LOG_FILE=/var/log/calibre-web/xklb.log nohup python3 cps.py &
     - name: Verify local website
       shell: bash
       run: curl -L localhost:8083
