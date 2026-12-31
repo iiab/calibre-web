@@ -2,8 +2,8 @@
 """Manage IIAB's bundled Calibre-Web app.db files.
 
 `refresh-default` applies Calibre-Web's database migrations to defaults/app.db
-and reapplies IIAB's default settings. `configure` points an installed app.db
-at IIAB's fixed library, log file and split-folder settings.
+and reapplies IIAB's fixed settings. `configure` points an app.db at those
+fixed paths.
 """
 
 from __future__ import annotations
@@ -26,8 +26,6 @@ DEFAULT_LOGFILE = "/var/log/calibre-web/calibre-web.log"
 IIAB_SETTINGS: dict[str, int | str | None] = {
     "config_calibre_dir": DEFAULT_LIBRARY,
     "config_logfile": DEFAULT_LOGFILE,
-    "config_calibre_split": 0,
-    "config_calibre_split_dir": None,
     "config_binariesdir": "/usr/bin",
     "config_converterpath": "/usr/bin/ebook-convert",
     "config_square_covers": 1,
@@ -63,34 +61,24 @@ def apply_iiab_settings(db: Path) -> None:
         connection.close()
 
 
-def configure_database(db: Path, library: str, logfile: str) -> list[str]:
-    """Point an installed app.db at IIAB's fixed paths; return changed entries."""
+def configure_database(db: Path) -> list[str]:
+    """Point an app.db at IIAB's fixed paths; return changed entries."""
     if not db.is_file():
         raise RuntimeError(f"Database not found: {db}")
     connection = sqlite3.connect(db)
     try:
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(settings)")}
-        fields = ["config_calibre_dir", "config_logfile"]
-        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
-            fields += ["config_calibre_split", "config_calibre_split_dir"]
         old = connection.execute(
-            "SELECT " + ", ".join(fields) + " FROM settings LIMIT 1"
+            "SELECT config_calibre_dir, config_logfile FROM settings LIMIT 1"
         ).fetchone()
         if not old:
             return []
         changed = []
-        if old[0] != library:
-            connection.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+        if old[0] != DEFAULT_LIBRARY:
+            connection.execute("UPDATE settings SET config_calibre_dir = ?", (DEFAULT_LIBRARY,))
             changed.append(old[0] or "config_calibre_dir")
-        if old[1] and old[1] != logfile:
-            connection.execute("UPDATE settings SET config_logfile = ?", (logfile,))
-            changed.append(old[1])
-        if len(old) == 4 and (old[2] or old[3]):
-            connection.execute(
-                "UPDATE settings SET config_calibre_split = 0, "
-                "config_calibre_split_dir = NULL"
-            )
-            changed.append("split")
+        if old[1] != DEFAULT_LOGFILE:
+            connection.execute("UPDATE settings SET config_logfile = ?", (DEFAULT_LOGFILE,))
+            changed.append(old[1] or "config_logfile")
         if changed:
             connection.commit()
         return changed
@@ -195,17 +183,6 @@ def main() -> int:
         "configure", help="Point an installed app.db at IIAB's fixed paths"
     )
     configure.add_argument("--db", type=Path, required=True, help="app.db to update")
-    configure.add_argument(
-        "--library",
-        default=DEFAULT_LIBRARY,
-        help=f"fixed Calibre library path (default: {DEFAULT_LIBRARY})",
-    )
-    configure.add_argument(
-        "--logfile",
-        default=DEFAULT_LOGFILE,
-        help=f"fixed Calibre-Web log path (default: {DEFAULT_LOGFILE})",
-    )
-
     refresh = subparsers.add_parser(
         "refresh-default",
         help="Refresh defaults/app.db with current migrations and IIAB settings",
@@ -229,7 +206,7 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "configure":
-        changed = configure_database(args.db, args.library, args.logfile)
+        changed = configure_database(args.db)
         if changed:
             print("\n".join(changed))
         return 0

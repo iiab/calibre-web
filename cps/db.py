@@ -635,32 +635,6 @@ class CalibreDB:
                                      secondary=books_custom_column_links[cc_id[0]],
                                      backref='books'))
 
-    @classmethod
-    def check_valid_db(cls, config_calibre_dir, app_db_path, config_calibre_uuid):
-        if not config_calibre_dir:
-            return False, False
-        dbpath = os.path.join(config_calibre_dir, "metadata.db")
-        if not os.path.exists(dbpath):
-            return False, False
-        try:
-            check_engine = create_engine('sqlite://',
-                                         echo=False,
-                                         isolation_level="SERIALIZABLE",
-                                         connect_args={'check_same_thread': False},
-                                         poolclass=StaticPool)
-            with check_engine.begin() as connection:
-                connection.execute(text("attach database '{}' as calibre;".format(dbpath.replace("'", "''"))))
-                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path.replace("'", "''"))))
-                local_session = scoped_session(sessionmaker())
-                local_session.configure(bind=connection)
-                database_uuid = local_session().query(Library_Id).one_or_none()
-
-            check_engine.connect()
-            db_change = config_calibre_uuid != database_uuid.uuid
-        except Exception:
-            return False, False
-        return True, db_change
-
     def teardown(self, exception):
         ctx = g.pop("lib_sql", None)
         if ctx:

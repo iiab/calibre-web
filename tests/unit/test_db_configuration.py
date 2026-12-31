@@ -10,8 +10,6 @@ def test_database_configuration_ignores_posted_library_paths(tmp_path, monkeypat
     saved = []
     config = SimpleNamespace(
         config_calibre_dir=str(library),
-        config_calibre_split=False,
-        config_calibre_split_dir=None,
         config_use_google_drive=False,
         db_configured=True,
         save=lambda: saved.append(True),
@@ -30,14 +28,10 @@ def test_database_configuration_ignores_posted_library_paths(tmp_path, monkeypat
 
     with app.test_request_context("/admin/dbconfig", method="POST", data={
         "config_calibre_dir": str(tmp_path / "elsewhere"),
-        "config_calibre_split": "on",
-        "config_calibre_split_dir": str(tmp_path / "split"),
     }):
         result = admin._db_configuration_update_helper()
 
     assert result == (None, None)
     assert config.config_calibre_dir == str(library)
-    assert config.config_calibre_split is False
-    assert config.config_calibre_split_dir is None
     assert updated == [(config, str(library), str(tmp_path / "app.db"))]
     assert saved == [True]

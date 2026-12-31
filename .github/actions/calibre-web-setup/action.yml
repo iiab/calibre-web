@@ -32,8 +32,10 @@ runs:
     - name: Create the log file
       shell: bash
       run: |
-        sudo touch /var/log/xklb.log
-        sudo chown runner /var/log/xklb.log
+        sudo mkdir -p /var/log/calibre-web
+        sudo touch /var/log/calibre-web/calibre-web.log
+        sudo chown runner /var/log/calibre-web
+        sudo chown runner /var/log/calibre-web/calibre-web.log
     - name: Execute Calibre-Web in background
       shell: bash
       run: nohup python3 cps.py &

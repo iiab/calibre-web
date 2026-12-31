@@ -6,8 +6,8 @@
   <div class="col-12 col-lg-6">
        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
        <label for="config_calibre_dir">{{_('Location of Calibre Database')}}</label>
-       <div class="form-group required mb-3">
-        <input type="text" class="form-control" id="config_calibre_dir" value="{% if config.config_calibre_dir != None %}{{ config.config_calibre_dir }}{% endif %}" readonly disabled>
+       <div class="form-group mb-3">
+        <input type="text" class="form-control" id="config_calibre_dir" value="{% if config.config_calibre_dir != None %}{{ config.config_calibre_dir }}{% endif %}" readonly>
       </div>
     {% if feature_support['gdrive'] %}
       <div class="form-check mb-3">

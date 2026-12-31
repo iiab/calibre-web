@@ -40,14 +40,8 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 2. **Log in**: Use the default admin credentials:
    - **Username:** Admin
    - **Password:** changeme
-3. **Database Setup**: If you do not have a Calibre database, download a sample from:
-
-   ```
-   https://github.com/iiab/calibre-web/raw/master/library/metadata.db
-   ```
-
-   Move it out of the Calibre-Web folder to avoid overwriting during updates.
-4. **Configure Calibre Database**: In the admin interface, set the `Location of Calibre database` to the path of the folder containing your Calibre library (where `metadata.db` is located) and click "Save".
+3. **Database Setup**: This IIAB fork uses `/library/calibre-web` as the fixed Calibre library location. Place your Calibre library, including `metadata.db`, in that directory. A bundled sample is available at `defaults/metadata.db`.
+4. **Configure Calibre Database**: No database location configuration is required. Calibre-Web always uses `/library/calibre-web`.
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/iiab/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#ui-configuration) guides.
 
@@ -104,8 +98,10 @@ Make sure to replace user_running_calibre-web with the correct username.
 7. Create the log file
 
 ```bash
-sudo touch /var/log/xklb.log
-sudo chown user_running_calibre-web /var/log/xklb.log
+sudo mkdir -p /var/log/calibre-web
+sudo touch /var/log/calibre-web/calibre-web.log
+sudo chown user_running_calibre-web /var/log/calibre-web
+sudo chown user_running_calibre-web /var/log/calibre-web/calibre-web.log
 ```
 
 Make sure to replace user_running_calibre-web with the correct username.

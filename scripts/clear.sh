@@ -12,3 +12,7 @@ sudo chown $(whoami) /library/calibre-web
 sudo chown $(whoami) /library/calibre-web/metadata.db
 sudo chown $(whoami) /library/calibre-web/metadata_db_prefs_backup.json
 sudo chown $(whoami) /library/downloads/
+sudo mkdir -p /var/log/calibre-web
+sudo touch /var/log/calibre-web/calibre-web.log
+sudo chown $(whoami) /var/log/calibre-web
+sudo chown $(whoami) /var/log/calibre-web/calibre-web.log

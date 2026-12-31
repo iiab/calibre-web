@@ -197,12 +197,10 @@ def _create_custom_property():
         return _render_custom_properties(form_data)
 
     my_env = os.environ.copy()
-    library_path = config.get_book_path() or config.config_calibre_dir
+    library_path = config.config_calibre_dir
     if not library_path:
         flash(_("Calibre library path is not configured."), category="error")
         return _render_custom_properties(form_data)
-    if config.config_calibre_split:
-        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
     command = [calibredb_binary, 'add_custom_column', '--display', json.dumps(display), '--with-library', library_path]
     if form_data["is_multiple"]:
         command.append('--is-multiple')
@@ -383,12 +381,10 @@ def custom_property_delete(label):
         return redirect(url_for('admin.custom_properties'))
 
     my_env = os.environ.copy()
-    library_path = config.get_book_path() or config.config_calibre_dir
+    library_path = config.config_calibre_dir
     if not library_path:
         flash(_("Calibre library path is not configured."), category="error")
         return redirect(url_for('admin.custom_properties'))
-    if config.config_calibre_split:
-        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
 
     command = [calibredb_binary, 'remove_custom_column', '--force', '--with-library', library_path, label]
     
