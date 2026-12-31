@@ -27,11 +27,13 @@ def make_settings_db(path, values):
         connection.close()
 
 
-def test_configure_database_uses_fixed_paths(tmp_path):
+def test_configure_database_sets_paths(tmp_path):
     db = tmp_path / "app.db"
     make_settings_db(db, ("/old/library", "", "Keep this title"))
+    library = "/library/calibre-web"
+    logfile = "/var/log/calibre-web/calibre-web.log"
 
-    changed = load_script().configure_database(db)
+    changed = load_script().configure_database(db, library, logfile)
 
     assert changed == ["/old/library", "config_logfile"]
     connection = sqlite3.connect(db)
@@ -43,11 +45,29 @@ def test_configure_database_uses_fixed_paths(tmp_path):
     finally:
         connection.close()
 
-    assert row == (
+    assert row == (library, logfile, "Keep this title")
+
+
+def test_configure_database_uses_custom_content_base(tmp_path):
+    db = tmp_path / "app.db"
+    make_settings_db(db, ("/library/calibre-web", "/var/log/calibre-web/calibre-web.log", "Title"))
+    library = "/srv/iiab/library/calibre-web"
+    logfile = "/srv/iiab/log/calibre-web.log"
+
+    changed = load_script().configure_database(db, library, logfile)
+
+    assert changed == [
         "/library/calibre-web",
         "/var/log/calibre-web/calibre-web.log",
-        "Keep this title",
-    )
+    ]
+    connection = sqlite3.connect(db)
+    try:
+        row = connection.execute(
+            "SELECT config_calibre_dir, config_logfile FROM settings"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row == (library, logfile)
 
 
 def test_apply_iiab_settings_uses_fixed_paths_and_preserves_other_settings(tmp_path):

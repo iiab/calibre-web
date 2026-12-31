@@ -2,8 +2,8 @@
 """Manage IIAB's bundled Calibre-Web app.db files.
 
 `refresh-default` applies Calibre-Web's database migrations to defaults/app.db
-and reapplies IIAB's fixed settings. `configure` points an app.db at those
-fixed paths.
+and reapplies IIAB's default settings. `configure` points an installed app.db
+at the given IIAB library and log file paths.
 """
 
 from __future__ import annotations
@@ -61,8 +61,8 @@ def apply_iiab_settings(db: Path) -> None:
         connection.close()
 
 
-def configure_database(db: Path) -> list[str]:
-    """Point an app.db at IIAB's fixed paths; return changed entries."""
+def configure_database(db: Path, library: str, logfile: str) -> list[str]:
+    """Point an app.db at the given IIAB paths; return changed entries."""
     if not db.is_file():
         raise RuntimeError(f"Database not found: {db}")
     connection = sqlite3.connect(db)
@@ -73,11 +73,11 @@ def configure_database(db: Path) -> list[str]:
         if not old:
             return []
         changed = []
-        if old[0] != DEFAULT_LIBRARY:
-            connection.execute("UPDATE settings SET config_calibre_dir = ?", (DEFAULT_LIBRARY,))
+        if old[0] != library:
+            connection.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
             changed.append(old[0] or "config_calibre_dir")
-        if old[1] != DEFAULT_LOGFILE:
-            connection.execute("UPDATE settings SET config_logfile = ?", (DEFAULT_LOGFILE,))
+        if old[1] != logfile:
+            connection.execute("UPDATE settings SET config_logfile = ?", (logfile,))
             changed.append(old[1] or "config_logfile")
         if changed:
             connection.commit()
@@ -180,9 +180,19 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     configure = subparsers.add_parser(
-        "configure", help="Point an installed app.db at IIAB's fixed paths"
+        "configure", help="Point an installed app.db at the given IIAB paths"
     )
     configure.add_argument("--db", type=Path, required=True, help="app.db to update")
+    configure.add_argument(
+        "--library",
+        default=DEFAULT_LIBRARY,
+        help=f"Calibre library path (default: {DEFAULT_LIBRARY})",
+    )
+    configure.add_argument(
+        "--logfile",
+        default=DEFAULT_LOGFILE,
+        help=f"Calibre-Web log file path (default: {DEFAULT_LOGFILE})",
+    )
     refresh = subparsers.add_parser(
         "refresh-default",
         help="Refresh defaults/app.db with current migrations and IIAB settings",
@@ -206,7 +216,7 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "configure":
-        changed = configure_database(args.db)
+        changed = configure_database(args.db, args.library, args.logfile)
         if changed:
             print("\n".join(changed))
         return 0

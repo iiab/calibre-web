@@ -40,8 +40,8 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 2. **Log in**: Use the default admin credentials:
    - **Username:** Admin
    - **Password:** changeme
-3. **Database Setup**: This IIAB fork uses `/library/calibre-web` as the fixed Calibre library location. Place your Calibre library, including `metadata.db`, in that directory. A bundled sample is available at `defaults/metadata.db`.
-4. **Configure Calibre Database**: No database location configuration is required. Calibre-Web always uses `/library/calibre-web`.
+3. **Database Setup**: This IIAB fork uses `/library/calibre-web` as the default Calibre library location. Place your Calibre library, including `metadata.db`, in that directory. A bundled sample is available at `defaults/metadata.db`.
+4. **Configure Calibre Database**: No database location configuration is required. IIAB's `calibre-web` role sets the library to `{{ content_base }}/calibre-web` (default `/library/calibre-web`), and the location is not editable in the web interface.
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/iiab/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#ui-configuration) guides.
 
