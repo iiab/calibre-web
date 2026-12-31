@@ -1,7 +1,8 @@
 #!/bin/bash
 
 
-cp defaults/app.db app.db
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
+cp defaults/app.db app.db || exit 1
 sudo chown $(whoami) app.db
 sudo rm -r /library/
 sudo mkdir -p /library/calibre-web
