@@ -2,6 +2,8 @@ import importlib.util
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/iiab_appdb.py"
 
 
@@ -68,6 +70,84 @@ def test_configure_database_uses_custom_content_base(tmp_path):
     finally:
         connection.close()
     assert row == (library, logfile)
+
+
+@pytest.mark.parametrize("library", ["", "relative/library", "metadata.db"])
+def test_configure_database_rejects_relative_library_paths(tmp_path, library):
+    db = tmp_path / "app.db"
+    make_settings_db(db, ("/old/library", "", "Title"))
+
+    with pytest.raises(RuntimeError, match="absolute path"):
+        load_script().configure_database(db, library, "/var/log/calibre-web/calibre-web.log")
+
+    connection = sqlite3.connect(db)
+    try:
+        row = connection.execute(
+            "SELECT config_calibre_dir, config_logfile FROM settings"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row == ("/old/library", "")
+
+
+def test_configure_database_accepts_a_metadata_db_path(tmp_path):
+    db = tmp_path / "app.db"
+    make_settings_db(db, ("/old/library", "", "Title"))
+
+    changed = load_script().configure_database(
+        db, "/srv/iiab/library/calibre-web/metadata.db", "/var/log/calibre-web/calibre-web.log"
+    )
+
+    assert changed == ["/old/library", "config_logfile"]
+    connection = sqlite3.connect(db)
+    try:
+        row = connection.execute(
+            "SELECT config_calibre_dir, config_logfile FROM settings"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row == ("/srv/iiab/library/calibre-web", "/var/log/calibre-web/calibre-web.log")
+
+
+def test_configure_database_rejects_a_database_without_settings(tmp_path):
+    db = tmp_path / "app.db"
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute("CREATE TABLE settings (config_calibre_dir, config_logfile)")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(RuntimeError, match="No settings row"):
+        load_script().configure_database(db, "/library/calibre-web", "/var/log/calibre-web/calibre-web.log")
+
+
+def test_clear_sessions_removes_bundled_key_and_logins(tmp_path):
+    db = tmp_path / "app.db"
+    make_settings_db(db, ("/library/calibre-web", "", "Keep this title"))
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute("CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB)")
+        connection.execute("INSERT INTO flask_settings VALUES (1, x'00')")
+        connection.execute(
+            "CREATE TABLE user_session (id INTEGER PRIMARY KEY, user_id INTEGER, session_key TEXT)"
+        )
+        connection.execute("INSERT INTO user_session VALUES (1, 1, 'session')")
+        connection.commit()
+    finally:
+        connection.close()
+
+    load_script().clear_sessions(db)
+
+    connection = sqlite3.connect(db)
+    try:
+        assert connection.execute("SELECT count(*) FROM flask_settings").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM user_session").fetchone() == (0,)
+        assert connection.execute(
+            "SELECT config_calibre_web_title FROM settings"
+        ).fetchone() == ("Keep this title",)
+    finally:
+        connection.close()
 
 
 def test_apply_iiab_settings_uses_fixed_paths_and_preserves_other_settings(tmp_path):

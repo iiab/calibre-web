@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Manage IIAB's bundled Calibre-Web app.db files.
 
-`refresh-default` applies Calibre-Web's database migrations to defaults/app.db
-and reapplies IIAB's default settings. `configure` points an installed app.db
-at the given IIAB library and log file paths.
+`refresh-default` applies Calibre-Web's database migrations to defaults/app.db,
+reapplies IIAB's default settings and clears bundled session data. `configure`
+points an installed app.db at the given IIAB library and log file paths.
 """
 
 from __future__ import annotations
@@ -61,17 +61,37 @@ def apply_iiab_settings(db: Path) -> None:
         connection.close()
 
 
+def clear_sessions(db: Path) -> None:
+    """Remove the session key and logins, so that each install creates its own key."""
+    connection = sqlite3.connect(db)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        # Without WHERE, SQLite rewrites even an empty table, and --check would always see a change
+        for table in ("flask_settings", "user_session"):
+            if table in tables:
+                connection.execute(f"DELETE FROM {table} WHERE id IS NOT NULL")
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def configure_database(db: Path, library: str, logfile: str) -> list[str]:
     """Point an app.db at the given IIAB paths; return changed entries."""
     if not db.is_file():
         raise RuntimeError(f"Database not found: {db}")
+    library = library.removesuffix("/metadata.db")
+    if not os.path.isabs(library):
+        raise RuntimeError(f"Library must be an absolute path: {library!r}")
     connection = sqlite3.connect(db)
     try:
         old = connection.execute(
             "SELECT config_calibre_dir, config_logfile FROM settings LIMIT 1"
         ).fetchone()
         if not old:
-            return []
+            raise RuntimeError(f"No settings row in {db}: start Calibre-Web once first")
         changed = []
         if old[0] != library:
             connection.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
@@ -156,6 +176,7 @@ def refresh_default(db: Path, python: Path | None, check: bool) -> int:
             check=True,
         )
         apply_iiab_settings(work_db)
+        clear_sessions(work_db)
 
         if work_db.read_bytes() == db.read_bytes():
             print(f"{db} is already up to date")
