@@ -195,7 +195,9 @@ def test_apply_iiab_settings_uses_fixed_paths_and_preserves_other_settings(tmp_p
     )
 
 
-def test_configure_database_updates_port_and_removes_obsolete_settings(tmp_path):
+def test_configure_database_updates_port_and_removes_obsolete_settings(tmp_path, monkeypatch):
+    script = load_script()
+    monkeypatch.setattr(script, "find_calibre_dir", lambda: "")
     db = tmp_path / "app.db"
     public_key = bytes.fromhex(
         "d6ed85d2537afce4d7de7af945478f46ddccbb9b500a109955f0866ce044b9ce"
@@ -229,7 +231,7 @@ def test_configure_database_updates_port_and_removes_obsolete_settings(tmp_path)
     finally:
         connection.close()
 
-    changed = load_script().configure_database(
+    changed = script.configure_database(
         db,
         "/library/calibre-web",
         "/var/log/calibre-web/calibre-web.log",
@@ -263,3 +265,73 @@ def test_configure_database_rejects_invalid_port(tmp_path):
         load_script().configure_database(
             db, "/library/calibre-web", "/var/log/calibre-web/calibre-web.log", port=70000
         )
+
+
+def test_configure_database_autodetects_valid_calibre_binaries(tmp_path, monkeypatch):
+    script = load_script()
+    bin_dir = tmp_path / "calibre"
+    bin_dir.mkdir()
+    for name in ("ebook-convert", "calibredb"):
+        binary = bin_dir / name
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+    monkeypatch.setattr(script, "find_calibre_dir", lambda: str(bin_dir))
+    db = tmp_path / "app.db"
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute(
+            "CREATE TABLE settings (config_calibre_dir, config_logfile, "
+            "config_binariesdir, config_converterpath)"
+        )
+        connection.execute(
+            "INSERT INTO settings VALUES (?, ?, '', '')",
+            ("/library/calibre-web", "/var/log/calibre-web/calibre-web.log"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    changed = script.configure_database(
+        db, "/library/calibre-web", "/var/log/calibre-web/calibre-web.log"
+    )
+
+    assert changed == [f"Calibre's programs found in {bin_dir}"]
+    connection = sqlite3.connect(db)
+    try:
+        assert connection.execute(
+            "SELECT config_binariesdir, config_converterpath FROM settings"
+        ).fetchone() == (str(bin_dir), str(bin_dir / "ebook-convert"))
+    finally:
+        connection.close()
+
+
+def test_configure_database_leaves_binaries_empty_when_calibre_is_missing(tmp_path, monkeypatch):
+    script = load_script()
+    monkeypatch.setattr(script, "find_calibre_dir", lambda: "")
+    db = tmp_path / "app.db"
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute(
+            "CREATE TABLE settings (config_calibre_dir, config_logfile, "
+            "config_binariesdir, config_converterpath)"
+        )
+        connection.execute(
+            "INSERT INTO settings VALUES (?, ?, '', '')",
+            ("/library/calibre-web", "/var/log/calibre-web/calibre-web.log"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    changed = script.configure_database(
+        db, "/library/calibre-web", "/var/log/calibre-web/calibre-web.log"
+    )
+
+    assert changed == []
+    connection = sqlite3.connect(db)
+    try:
+        assert connection.execute(
+            "SELECT config_binariesdir, config_converterpath FROM settings"
+        ).fetchone() == ("", "")
+    finally:
+        connection.close()

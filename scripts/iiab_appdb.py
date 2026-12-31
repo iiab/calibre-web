@@ -83,6 +83,28 @@ def clear_sessions(db: Path) -> None:
 PUBLIC_SESSION_KEY_SHA256 = (
     "bae9b1444fd5b18f9f19b2c53ab89758fef02698ab0180980a586486d591928e"
 )
+CALIBRE_BINARIES = ("ebook-convert", "calibredb")
+
+
+def has_calibre_binaries(directory: str) -> bool:
+    if not directory:
+        return False
+    return all(
+        os.path.isfile(path) and os.access(path, os.X_OK)
+        for path in (os.path.join(directory, name) for name in CALIBRE_BINARIES)
+    )
+
+
+def find_calibre_dir() -> str:
+    candidates = ["/usr/bin", "/opt/calibre"]
+    for name in CALIBRE_BINARIES:
+        found = shutil.which(name)
+        if found:
+            candidates.append(os.path.dirname(found))
+    for directory in dict.fromkeys(candidates):
+        if has_calibre_binaries(directory):
+            return directory
+    return ""
 
 
 def configure_database(
@@ -154,20 +176,37 @@ def configure_database(
             connection.execute("UPDATE settings SET config_port = ?", (port,))
             changed.append(f"Port: {port}")
         if "config_binariesdir" in values:
-            programs = values["config_binariesdir"]
-            converter = values.get("config_converterpath")
-            missing = None
-            if programs:
-                if not os.path.exists(os.path.join(programs, "ebook-convert")):
-                    missing = programs
-            elif converter and not os.path.exists(converter):
-                missing = converter
-            if missing:
+            programs = values["config_binariesdir"] or ""
+            converter = values.get("config_converterpath") or ""
+            detected = find_calibre_dir()
+            if has_calibre_binaries(programs):
+                expected_converter = os.path.join(programs, "ebook-convert")
+                if (
+                    "config_converterpath" in columns
+                    and converter != expected_converter
+                    and (not converter or not os.path.isfile(converter) or not os.access(converter, os.X_OK))
+                ):
+                    connection.execute(
+                        "UPDATE settings SET config_converterpath = ?", (expected_converter,)
+                    )
+                    changed.append(f"Calibre converter: {expected_converter}")
+            elif detected:
+                connection.execute(
+                    "UPDATE settings SET config_binariesdir = ?, config_converterpath = ?",
+                    (detected, os.path.join(detected, "ebook-convert")),
+                )
+                if programs:
+                    changed.append(f"Calibre's programs are not in {programs}: using {detected}")
+                else:
+                    changed.append(f"Calibre's programs found in {detected}")
+            elif programs or converter:
                 assignments = ["config_binariesdir = ''"]
                 if "config_converterpath" in columns:
                     assignments.append("config_converterpath = ''")
                 connection.execute("UPDATE settings SET " + ", ".join(assignments))
-                changed.append(f"Calibre's programs are not in {missing}: setting cleared")
+                changed.append(
+                    f"Calibre's programs are not in {programs or converter}: setting cleared"
+                )
         if "flask_settings" in tables:
             removed_public_key = False
             for rowid, key in connection.execute(
