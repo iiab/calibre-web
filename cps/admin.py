@@ -948,8 +948,6 @@ def load_dialogtexts(element_id):
                           'for the selected user(s)?')
     elif element_id == "kobo_only_shelves_sync":
         texts["main"] = _('Are you sure you want to change shelf sync behavior for the selected user(s)?')
-    elif element_id == "db_submit":
-        texts["main"] = _('Are you sure you want to change Calibre library location?')
     elif element_id == "admin_refresh_cover_cache":
         texts["main"] = _('Calibre-Web will search for updated Covers '
                           'and update Cover Thumbnails, this may take a while?')
@@ -2109,10 +2107,12 @@ def cancel_task():
 def _db_configuration_update_helper():
     to_save = request.form.to_dict()
     gdrive_error = None
+    # IIAB: the library folder is fixed, so any posted path is ignored
+    library = config.config_calibre_dir or ""
+    metadata_db = os.path.join(library, "metadata.db")
     try:
         gdrive_error = _configuration_gdrive_helper(to_save)
-        metadata_db = os.path.join(config.config_calibre_dir, "metadata.db") if config.config_calibre_dir else ""
-        if config.config_use_google_drive and is_gdrive_ready() and metadata_db and not os.path.exists(metadata_db):
+        if library and config.config_use_google_drive and is_gdrive_ready() and not os.path.exists(metadata_db):
             gdriveutils.downloadFile(None, "metadata.db", metadata_db)
     except (OperationalError, InvalidRequestError) as e:
         ub.session.rollback()
@@ -2121,14 +2121,20 @@ def _db_configuration_update_helper():
     except Exception as ex:
         return _db_configuration_result('{}'.format(ex), gdrive_error)
 
-    if not metadata_db or not os.path.exists(metadata_db):
-        return _db_configuration_result(_('DB Location is not Valid, Please Enter Correct Path'), gdrive_error)
-    if not config.db_configured:
-        calibre_db.setup_db(config.config_calibre_dir, ub.app_DB_path)
+    # Opens the file, so a damaged database is refused, and compares its library UUID with the stored one
+    db_valid, db_change = calibre_db.check_valid_db(library, ub.app_DB_path, config.config_calibre_uuid)
+    if not db_valid:
+        return _db_configuration_result(_("No valid Calibre database at %(path)s", path=metadata_db), gdrive_error)
+    # If DB changed -> delete shelves, delete downloaded books, delete read books, Kobo sync...
+    if db_change and config.config_calibre_uuid:
+        log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
+        ub.clear_user_data_for_new_library(config)
+    if db_change or not config.db_configured:
+        calibre_db.setup_db(library, ub.app_DB_path)
         config.store_calibre_uuid(calibre_db, db.Library_Id)
     if not os.access(metadata_db, os.W_OK):
         flash(_("DB is not Writeable"), category="warning")
-    calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
+    calibre_db.update_config(config, library, ub.app_DB_path)
     config.save()
     return _db_configuration_result(None, gdrive_error)
 

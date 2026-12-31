@@ -810,6 +810,29 @@ def password_change(user_credentials=None):
             sys.exit(3)
 
 
+def clear_user_data_for_new_library(config):
+    """Drop user data tied to book IDs after the library database was replaced."""
+    session.query(Downloads).delete()
+    session.query(ArchivedBook).delete()
+    session.query(ReadBook).delete()
+    session.query(BookShelf).delete()
+    session.query(Bookmark).delete()
+    session.query(KoboReadingState).delete()
+    session.query(KoboStatistics).delete()
+    session.query(KoboSyncedBooks).delete()
+    from . import helper
+    helper.delete_thumbnail_cache()
+    session_commit()
+    # deleted visibilities based on custom column and tags
+    config.config_restricted_column = 0
+    config.config_denied_tags = ""
+    config.config_allowed_tags = ""
+    config.config_columns_to_ignore = ""
+    config.config_denied_column_value = ""
+    config.config_allowed_column_value = ""
+    config.config_read_column = 0
+
+
 def get_new_session_instance():
     new_engine = create_engine('sqlite:///{0}'.format(app_DB_path), echo=False)
     new_session = scoped_session(sessionmaker(), scopefunc=_session_scope)

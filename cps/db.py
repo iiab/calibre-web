@@ -656,6 +656,41 @@ class CalibreDB:
                                      secondary=books_custom_column_links[cc_id[0]],
                                      backref='books'))
 
+    @classmethod
+    def remove_db_cc_class(cls, column_id):
+        """Forget a custom column that was removed from the Calibre database."""
+        cc_classes.pop(column_id, None)
+        for table_name in (f"custom_column_{column_id}", f"books_custom_column_{column_id}_link"):
+            table = Base.metadata.tables.get(table_name)
+            if table is not None:
+                Base.metadata.remove(table)
+
+    @classmethod
+    def check_valid_db(cls, config_calibre_dir, app_db_path, config_calibre_uuid):
+        if not config_calibre_dir:
+            return False, False
+        dbpath = os.path.join(config_calibre_dir, "metadata.db")
+        if not os.path.exists(dbpath):
+            return False, False
+        try:
+            check_engine = create_engine('sqlite://',
+                                         echo=False,
+                                         isolation_level="SERIALIZABLE",
+                                         connect_args={'check_same_thread': False},
+                                         poolclass=StaticPool)
+            with check_engine.begin() as connection:
+                connection.execute(text("attach database '{}' as calibre;".format(dbpath.replace("'", "''"))))
+                connection.execute(text("attach database '{}' as app_settings;".format(app_db_path.replace("'", "''"))))
+                local_session = scoped_session(sessionmaker())
+                local_session.configure(bind=connection)
+                database_uuid = local_session().query(Library_Id).one_or_none()
+
+            check_engine.connect()
+            db_change = config_calibre_uuid != database_uuid.uuid
+        except Exception:
+            return False, False
+        return True, db_change
+
     def teardown(self, exception):
         ctx = g.pop("lib_sql", None)
         if ctx:
@@ -675,6 +710,7 @@ class CalibreDB:
         cls.config = config
         cls.config_calibre_dir = config_calibre_dir
         cls.app_db_path = app_db_path
+
 
     def connect(self):
         return self.setup_db(self.config_calibre_dir, self.app_db_path)
@@ -729,6 +765,7 @@ class CalibreDB:
         return scoped_session(sessionmaker(autocommit=False,
                                            autoflush=False,
                                            bind=engine, future=True))
+
 
     def get_book(self, book_id):
         return self.session.query(Books).filter(Books.id == book_id).first()
@@ -1067,15 +1104,6 @@ class CalibreDB:
                         func.lower(cc_classes[c.id].value).ilike("%" + term + "%")))
 
         return base_query.filter(or_(*filter_expression))
-
-    @classmethod
-    def remove_db_cc_class(cls, column_id):
-        """Forget a custom column that was removed from the Calibre database."""
-        cc_classes.pop(column_id, None)
-        for table_name in (f"custom_column_{column_id}", f"books_custom_column_{column_id}_link"):
-            table = Base.metadata.tables.get(table_name)
-            if table is not None:
-                Base.metadata.remove(table)
 
     def get_all_cc_columns(self, include_exceptions=False, include_marked=False):
         """Return active custom columns, or [] when metadata.db has no custom_columns table.
