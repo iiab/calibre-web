@@ -37,7 +37,10 @@ def test_configure_database_sets_paths(tmp_path):
 
     changed = load_script().configure_database(db, library, logfile)
 
-    assert changed == ["/old/library", "config_logfile"]
+    assert changed == [
+        f"WARNING: Calibre-Web now uses the library in {library}, instead of /old/library",
+        f"Log file: {logfile}, instead of (none)",
+    ]
     connection = sqlite3.connect(db)
     try:
         row = connection.execute(
@@ -59,8 +62,8 @@ def test_configure_database_uses_custom_content_base(tmp_path):
     changed = load_script().configure_database(db, library, logfile)
 
     assert changed == [
-        "/library/calibre-web",
-        "/var/log/calibre-web/calibre-web.log",
+        f"WARNING: Calibre-Web now uses the library in {library}, instead of /library/calibre-web",
+        f"Log file: {logfile}, instead of /var/log/calibre-web/calibre-web.log",
     ]
     connection = sqlite3.connect(db)
     try:
@@ -98,7 +101,10 @@ def test_configure_database_accepts_a_metadata_db_path(tmp_path):
         db, "/srv/iiab/library/calibre-web/metadata.db", "/var/log/calibre-web/calibre-web.log"
     )
 
-    assert changed == ["/old/library", "config_logfile"]
+    assert changed == [
+        "WARNING: Calibre-Web now uses the library in /srv/iiab/library/calibre-web, instead of /old/library",
+        "Log file: /var/log/calibre-web/calibre-web.log, instead of (none)",
+    ]
     connection = sqlite3.connect(db)
     try:
         row = connection.execute(
@@ -182,8 +188,78 @@ def test_apply_iiab_settings_uses_fixed_paths_and_preserves_other_settings(tmp_p
     assert row == (
         "/library/calibre-web",
         "/var/log/calibre-web/calibre-web.log",
-        "/usr/bin",
-        "/usr/bin/ebook-convert",
+        "",
+        "",
         1,
         "Keep this title",
     )
+
+
+def test_configure_database_updates_port_and_removes_obsolete_settings(tmp_path):
+    db = tmp_path / "app.db"
+    public_key = bytes.fromhex(
+        "d6ed85d2537afce4d7de7af945478f46ddccbb9b500a109955f0866ce044b9ce"
+    )
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute(
+            "CREATE TABLE settings ("
+            "config_calibre_dir, config_logfile, config_port, config_binariesdir, "
+            "config_converterpath, config_calibre_split, config_calibre_split_dir)"
+        )
+        connection.execute(
+            "INSERT INTO settings VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "/library/calibre-web",
+                "/var/log/calibre-web/calibre-web.log",
+                8083,
+                "/nonexistent/calibre",
+                "/nonexistent/calibre/ebook-convert",
+                1,
+                "/old/split",
+            ),
+        )
+        connection.execute("CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB)")
+        connection.execute("INSERT INTO flask_settings VALUES (1, ?)", (public_key,))
+        connection.execute(
+            "CREATE TABLE user_session (id INTEGER PRIMARY KEY, user_id INTEGER, session_key TEXT)"
+        )
+        connection.execute("INSERT INTO user_session VALUES (1, 1, 'session')")
+        connection.commit()
+    finally:
+        connection.close()
+
+    changed = load_script().configure_database(
+        db,
+        "/library/calibre-web",
+        "/var/log/calibre-web/calibre-web.log",
+        port=8090,
+    )
+
+    assert changed == [
+        "WARNING: Calibre-Web now looks for book files in /library/calibre-web, instead of /old/split",
+        "Port: 8090",
+        "Calibre's programs are not in /nonexistent/calibre: setting cleared",
+        "Public session signing key removed: everyone needs to log in again",
+    ]
+    connection = sqlite3.connect(db)
+    try:
+        row = connection.execute(
+            "SELECT config_port, config_binariesdir, config_converterpath, "
+            "config_calibre_split, config_calibre_split_dir FROM settings"
+        ).fetchone()
+        assert row == (8090, "", "", 0, None)
+        assert connection.execute("SELECT count(*) FROM flask_settings").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM user_session").fetchone() == (0,)
+    finally:
+        connection.close()
+
+
+def test_configure_database_rejects_invalid_port(tmp_path):
+    db = tmp_path / "app.db"
+    make_settings_db(db, ("/old/library", "", "Title"))
+
+    with pytest.raises(RuntimeError, match="Port must be between"):
+        load_script().configure_database(
+            db, "/library/calibre-web", "/var/log/calibre-web/calibre-web.log", port=70000
+        )

@@ -3,12 +3,14 @@
 
 `refresh-default` applies Calibre-Web's database migrations to defaults/app.db,
 reapplies IIAB's default settings and clears bundled session data. `configure`
-points an installed app.db at the given IIAB library and log file paths.
+points an installed app.db at the given IIAB library, log file and port, and
+clears obsolete or invalid settings.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import os
 import shutil
@@ -26,8 +28,8 @@ DEFAULT_LOGFILE = "/var/log/calibre-web/calibre-web.log"
 IIAB_SETTINGS: dict[str, int | str | None] = {
     "config_calibre_dir": DEFAULT_LIBRARY,
     "config_logfile": DEFAULT_LOGFILE,
-    "config_binariesdir": "/usr/bin",
-    "config_converterpath": "/usr/bin/ebook-convert",
+    "config_binariesdir": "",
+    "config_converterpath": "",
     "config_square_covers": 1,
 }
 
@@ -78,27 +80,111 @@ def clear_sessions(db: Path) -> None:
         connection.close()
 
 
-def configure_database(db: Path, library: str, logfile: str) -> list[str]:
-    """Point an app.db at the given IIAB paths; return changed entries."""
+PUBLIC_SESSION_KEY_SHA256 = (
+    "bae9b1444fd5b18f9f19b2c53ab89758fef02698ab0180980a586486d591928e"
+)
+
+
+def configure_database(
+    db: Path, library: str, logfile: str, port: int | None = None
+) -> list[str]:
+    """Point an app.db at IIAB's fixed paths and remove obsolete settings."""
     if not db.is_file():
         raise RuntimeError(f"Database not found: {db}")
     library = library.removesuffix("/metadata.db")
     if not os.path.isabs(library):
         raise RuntimeError(f"Library must be an absolute path: {library!r}")
+    if port is not None and not 0 < port < 65536:
+        raise RuntimeError(f"Port must be between 1 and 65535: {port!r}")
     connection = sqlite3.connect(db)
     try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(settings)")
+        }
+        select = ["config_calibre_dir", "config_logfile"]
+        optional = [
+            "config_port",
+            "config_binariesdir",
+            "config_converterpath",
+            "config_calibre_split",
+            "config_calibre_split_dir",
+        ]
+        select.extend(column for column in optional if column in columns)
         old = connection.execute(
-            "SELECT config_calibre_dir, config_logfile FROM settings LIMIT 1"
+            "SELECT " + ", ".join(select) + " FROM settings LIMIT 1"
         ).fetchone()
         if not old:
             raise RuntimeError(f"No settings row in {db}: start Calibre-Web once first")
+        values = dict(zip(select, old))
         changed = []
-        if old[0] != library:
+        if values["config_calibre_dir"] != library:
             connection.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
-            changed.append(old[0] or "config_calibre_dir")
-        if old[1] != logfile:
+            changed.append(
+                f"WARNING: Calibre-Web now uses the library in {library}, "
+                f"instead of {values['config_calibre_dir'] or '(none)'}"
+            )
+        if values["config_logfile"] != logfile:
             connection.execute("UPDATE settings SET config_logfile = ?", (logfile,))
-            changed.append(old[1] or "config_logfile")
+            changed.append(
+                f"Log file: {logfile}, instead of {values['config_logfile'] or '(none)'}"
+            )
+        if "config_calibre_split" in values and (
+            values["config_calibre_split"] or values["config_calibre_split_dir"]
+        ):
+            connection.execute(
+                "UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL"
+            )
+            if values["config_calibre_split_dir"]:
+                changed.append(
+                    f"WARNING: Calibre-Web now looks for book files in {library}, "
+                    f"instead of {values['config_calibre_split_dir']}"
+                )
+            else:
+                changed.append(
+                    "WARNING: Separate book files are no longer supported: "
+                    f"Calibre-Web now looks for book files in {library}"
+                )
+        if port is not None and "config_port" in values and values["config_port"] != port:
+            connection.execute("UPDATE settings SET config_port = ?", (port,))
+            changed.append(f"Port: {port}")
+        if "config_binariesdir" in values:
+            programs = values["config_binariesdir"]
+            converter = values.get("config_converterpath")
+            missing = None
+            if programs:
+                if not os.path.exists(os.path.join(programs, "ebook-convert")):
+                    missing = programs
+            elif converter and not os.path.exists(converter):
+                missing = converter
+            if missing:
+                assignments = ["config_binariesdir = ''"]
+                if "config_converterpath" in columns:
+                    assignments.append("config_converterpath = ''")
+                connection.execute("UPDATE settings SET " + ", ".join(assignments))
+                changed.append(f"Calibre's programs are not in {missing}: setting cleared")
+        if "flask_settings" in tables:
+            removed_public_key = False
+            for rowid, key in connection.execute(
+                "SELECT rowid, flask_session_key FROM flask_settings"
+            ).fetchall():
+                if not key:
+                    continue
+                raw_key = key if isinstance(key, bytes) else str(key).encode()
+                if hashlib.sha256(raw_key).hexdigest() == PUBLIC_SESSION_KEY_SHA256:
+                    connection.execute("DELETE FROM flask_settings WHERE rowid = ?", (rowid,))
+                    removed_public_key = True
+            if removed_public_key:
+                if "user_session" in tables:
+                    connection.execute("DELETE FROM user_session WHERE id IS NOT NULL")
+                changed.append(
+                    "Public session signing key removed: everyone needs to log in again"
+                )
         if changed:
             connection.commit()
         return changed
@@ -214,6 +300,11 @@ def main() -> int:
         default=DEFAULT_LOGFILE,
         help=f"Calibre-Web log file path (default: {DEFAULT_LOGFILE})",
     )
+    configure.add_argument(
+        "--port",
+        type=int,
+        help="Calibre-Web listening port; left unchanged when omitted",
+    )
     refresh = subparsers.add_parser(
         "refresh-default",
         help="Refresh defaults/app.db with current migrations and IIAB settings",
@@ -237,7 +328,7 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "configure":
-        changed = configure_database(args.db, args.library, args.logfile)
+        changed = configure_database(args.db, args.library, args.logfile, args.port)
         if changed:
             print("\n".join(changed))
         return 0
