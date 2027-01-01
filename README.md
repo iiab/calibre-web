@@ -109,9 +109,13 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/janeczku/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/janeczku/calibre-web/wiki/Configuration#ui-configuration) guides.
 7. **Custom Properties**: Use **Admin → Manage Custom Properties** to create library-specific fields such as participants, location, or production notes. Those properties appear on the edit metadata page, content details, advanced search, the browse sidebar, and OPDS navigation.
 
-**Upgrading:** the library is now always `/library/calibre-web` (or `{{ content_base }}/calibre-web`).
-If you used another folder, or "Separate Book Files from Library", move `metadata.db` and all book
-folders there before upgrading.
+**Upgrading:** the library folder can no longer be changed in the web interface, and new installs use
+`/library/calibre-web` (or `{{ content_base }}/calibre-web`). Existing installations keep the path stored
+in `app.db`, so either leave the library in its current folder, or move `metadata.db` and all book folders
+to the new folder and update `app.db` with
+`python3 scripts/iiab_appdb.py configure --db app.db --library <new folder>` (IIAB's `calibre-web` role
+does this automatically). If you used "Separate Book Files from Library", move those book folders into
+the library folder too.
 
 **Replacing the library:** if you put a different library in that folder, click Save in **Admin → Edit
 Calibre Database Configuration**. This clears the read marks, shelf contents and download history of the
