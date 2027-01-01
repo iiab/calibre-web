@@ -127,8 +127,9 @@ def test_replacing_the_library_clears_data_from_the_old_one(tmp_path, monkeypatc
 
     assert result == (None, None)
     assert queries == [admin.ub.Downloads, admin.ub.ArchivedBook, admin.ub.ReadBook,
-                       admin.ub.BookShelf, admin.ub.Bookmark, admin.ub.KoboReadingState,
-                       admin.ub.KoboStatistics, admin.ub.KoboSyncedBooks]
+                       admin.ub.BookShelf, admin.ub.Bookmark, admin.ub.ContentComments,
+                       admin.ub.ContentRatings, admin.ub.KoboBookmark, admin.ub.KoboStatistics,
+                       admin.ub.KoboReadingState, admin.ub.KoboSyncedBooks]
     assert commits == [True]
     assert thumbnails == [True]
     assert (config.config_restricted_column, config.config_denied_tags, config.config_allowed_tags,

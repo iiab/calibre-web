@@ -817,8 +817,11 @@ def clear_user_data_for_new_library(config):
     session.query(ReadBook).delete()
     session.query(BookShelf).delete()
     session.query(Bookmark).delete()
-    session.query(KoboReadingState).delete()
+    session.query(ContentComments).delete()
+    session.query(ContentRatings).delete()
+    session.query(KoboBookmark).delete()
     session.query(KoboStatistics).delete()
+    session.query(KoboReadingState).delete()
     session.query(KoboSyncedBooks).delete()
     from . import helper
     helper.delete_thumbnail_cache()
