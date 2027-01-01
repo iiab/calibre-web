@@ -190,8 +190,8 @@ def test_apply_iiab_settings_uses_fixed_paths_and_preserves_other_settings(tmp_p
     assert row == (
         "/library/calibre-web",
         "/var/log/calibre-web/calibre-web.log",
-        "",
-        "",
+        None,
+        None,
         1,
         "Keep this title",
     )
@@ -252,7 +252,7 @@ def test_configure_database_updates_port_and_removes_obsolete_settings(tmp_path,
             "SELECT config_port, config_binariesdir, config_converterpath, "
             "config_calibre_split, config_calibre_split_dir FROM settings"
         ).fetchone()
-        assert row == (8090, "", "", 0, None)
+        assert row == (8090, None, None, 0, None)
         assert connection.execute("SELECT count(*) FROM flask_settings").fetchone() == (0,)
         assert connection.execute("SELECT count(*) FROM user_session").fetchone() == (0,)
     finally:

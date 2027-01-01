@@ -28,8 +28,8 @@ DEFAULT_LOGFILE = "/var/log/calibre-web/calibre-web.log"
 IIAB_SETTINGS: dict[str, int | str | None] = {
     "config_calibre_dir": DEFAULT_LIBRARY,
     "config_logfile": DEFAULT_LOGFILE,
-    "config_binariesdir": "",
-    "config_converterpath": "",
+    "config_binariesdir": None,
+    "config_converterpath": None,
     "config_square_covers": 1,
 }
 
@@ -200,9 +200,9 @@ def configure_database(
                 else:
                     changed.append(f"Calibre's programs found in {detected}")
             elif programs or converter:
-                assignments = ["config_binariesdir = ''"]
+                assignments = ["config_binariesdir = NULL"]
                 if "config_converterpath" in columns:
-                    assignments.append("config_converterpath = ''")
+                    assignments.append("config_converterpath = NULL")
                 connection.execute("UPDATE settings SET " + ", ".join(assignments))
                 changed.append(
                     f"Calibre's programs are not in {programs or converter}: setting cleared"
