@@ -15,26 +15,30 @@ runs:
     - name: Install Python dependencies for testing
       shell: bash
       run: python -m pip install -r requirements.txt
-    - name: Download dummy database
+    - name: Copy dummy database
       shell: bash
-      run: wget -O app.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/app.db
-    - name: Set up library directories and download metadata.db
+      run: cp defaults/app.db app.db
+    - name: Set up library directories and copy metadata.db
       shell: bash
       run: |
         sudo mkdir -p /library/calibre-web
         sudo mkdir /library/downloads/
-        sudo wget -O /library/calibre-web/metadata.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/metadata.db
+        sudo cp defaults/metadata.db /library/calibre-web/metadata.db
+        sudo cp defaults/metadata_db_prefs_backup.json /library/calibre-web/
         sudo chown runner /library/calibre-web
         sudo chown runner /library/calibre-web/metadata.db
+        sudo chown runner /library/calibre-web/metadata_db_prefs_backup.json
         sudo chown runner /library/downloads/
     - name: Create the log file
       shell: bash
       run: |
-        sudo touch /var/log/xklb.log
-        sudo chown runner /var/log/xklb.log
+        sudo mkdir -p /var/log/calibre-web
+        sudo touch /var/log/calibre-web/calibre-web.log
+        sudo chown runner /var/log/calibre-web
+        sudo chown runner /var/log/calibre-web/calibre-web.log
     - name: Execute Calibre-Web in background
       shell: bash
-      run: nohup python3 cps.py &
+      run: XKLB_LOG_FILE=/var/log/calibre-web/xklb.log nohup python3 cps.py &
     - name: Verify local website
       shell: bash
       run: curl -L localhost:8083

@@ -266,12 +266,10 @@ def _create_custom_property():
         return _render_custom_properties(form_data)
 
     my_env = os.environ.copy()
-    library_path = config.get_book_path() or config.config_calibre_dir
+    library_path = config.config_calibre_dir
     if not library_path:
         flash(_("Calibre library path is not configured."), category="error")
         return _render_custom_properties(form_data)
-    if config.config_calibre_split:
-        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
     command = [calibredb_binary, 'add_custom_column', '--display', json.dumps(display), '--with-library', library_path]
     if form_data["is_multiple"]:
         command.append('--is-multiple')
@@ -308,7 +306,6 @@ def before_request():
     g.config_authors_max = config.config_authors_max
     if ('/static/' not in request.path and not config.db_configured and
         request.endpoint not in ('admin.ajax_db_config',
-                                 'admin.simulatedbchange',
                                  'admin.db_configuration',
                                  'web.login',
                                  'web.login_post',
@@ -461,12 +458,10 @@ def custom_property_delete(label):
         return redirect(url_for('admin.custom_properties'))
 
     my_env = os.environ.copy()
-    library_path = config.get_book_path() or config.config_calibre_dir
+    library_path = config.config_calibre_dir
     if not library_path:
         flash(_("Calibre library path is not configured."), category="error")
         return redirect(url_for('admin.custom_properties'))
-    if config.config_calibre_split:
-        my_env['CALIBRE_OVERRIDE_DATABASE_PATH'] = os.path.join(config.config_calibre_dir, "metadata.db")
 
     command = [calibredb_binary, 'remove_custom_column', '--force', '--with-library', library_path, label]
 
@@ -953,8 +948,6 @@ def load_dialogtexts(element_id):
                           'for the selected user(s)?')
     elif element_id == "kobo_only_shelves_sync":
         texts["main"] = _('Are you sure you want to change shelf sync behavior for the selected user(s)?')
-    elif element_id == "db_submit":
-        texts["main"] = _('Are you sure you want to change Calibre library location?')
     elif element_id == "admin_refresh_cover_cache":
         texts["main"] = _('Calibre-Web will search for updated Covers '
                           'and update Cover Thumbnails, this may take a while?')
@@ -1681,14 +1674,6 @@ def _configuration_ldap_helper(to_save):
     return reboot_required, None
 
 
-@admi.route("/ajax/simulatedbchange", methods=['POST'])
-@user_login_required
-@admin_required
-def simulatedbchange():
-    db_change, db_valid = _db_simulate_change()
-    return make_response(jsonify(change=db_change, valid=db_valid))
-
-
 @admi.route("/admin/user/new", methods=["GET", "POST"])
 @user_login_required
 @admin_required
@@ -2119,86 +2104,37 @@ def cancel_task():
     return ""
 
 
-def _db_simulate_change():
-    param = request.form.to_dict()
-    to_save = dict()
-    to_save['config_calibre_dir'] = strip_whitespaces(re.sub(r'[\\/]metadata\.db$',
-                                           '',
-                                           param['config_calibre_dir'],
-                                           flags=re.IGNORECASE))
-    db_valid, db_change = calibre_db.check_valid_db(to_save["config_calibre_dir"],
-                                                    ub.app_DB_path,
-                                                    config.config_calibre_uuid)
-    db_change = bool(db_change and config.config_calibre_dir)
-    return db_change, db_valid
-
-
 def _db_configuration_update_helper():
-    db_change = False
     to_save = request.form.to_dict()
     gdrive_error = None
-
-    to_save['config_calibre_dir'] = re.sub(r'[\\/]metadata\.db$',
-                                           '',
-                                           to_save['config_calibre_dir'],
-                                           flags=re.IGNORECASE)
-    db_valid = False
+    # IIAB: the library folder is fixed, so any posted path is ignored
+    library = config.config_calibre_dir or ""
+    metadata_db = os.path.join(library, "metadata.db")
     try:
-        db_change, db_valid = _db_simulate_change()
-
-        # gdrive_error drive setup
         gdrive_error = _configuration_gdrive_helper(to_save)
+        if library and config.config_use_google_drive and is_gdrive_ready() and not os.path.exists(metadata_db):
+            gdriveutils.downloadFile(None, "metadata.db", metadata_db)
     except (OperationalError, InvalidRequestError) as e:
         ub.session.rollback()
         log.error_or_exception("Settings Database error: {}".format(e))
-        _db_configuration_result(_("Oops! Database Error: %(error)s.", error=e.orig), gdrive_error)
-    try:
-        metadata_db = os.path.join(to_save['config_calibre_dir'], "metadata.db")
-        if config.config_use_google_drive and is_gdrive_ready() and not os.path.exists(metadata_db):
-            gdriveutils.downloadFile(None, "metadata.db", metadata_db)
-            db_change = True
+        return _db_configuration_result(_("Oops! Database Error: %(error)s.", error=e.orig), gdrive_error)
     except Exception as ex:
         return _db_configuration_result('{}'.format(ex), gdrive_error)
-    config.config_calibre_split = to_save.get('config_calibre_split', 0) == "on"
-    if config.config_calibre_split:
-        split_dir = to_save.get("config_calibre_split_dir")
-        if not os.path.exists(split_dir):
-            return _db_configuration_result(_("Books path not valid"), gdrive_error)
-        else:
-            _config_string(to_save, "config_calibre_split_dir")
-    if (db_change or not db_valid or not config.db_configured
-           or config.config_calibre_dir != to_save["config_calibre_dir"]):
-        if not os.path.exists(metadata_db) or not to_save['config_calibre_dir']:
-            return _db_configuration_result(_('DB Location is not Valid, Please Enter Correct Path'), gdrive_error)
-        else:
-            calibre_db.setup_db(to_save['config_calibre_dir'], ub.app_DB_path)
-        # If DB changed -> delete shelves, delete downloaded books, delete read books, Kobo sync...
-        if db_change:
-            log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
-            ub.session.query(ub.Downloads).delete()
-            ub.session.query(ub.ArchivedBook).delete()
-            ub.session.query(ub.ReadBook).delete()
-            ub.session.query(ub.BookShelf).delete()
-            ub.session.query(ub.Bookmark).delete()
-            ub.session.query(ub.KoboReadingState).delete()
-            ub.session.query(ub.KoboStatistics).delete()
-            ub.session.query(ub.KoboSyncedBooks).delete()
-            helper.delete_thumbnail_cache()
-            ub.session_commit()
-            # deleted visibilities based on custom column and tags
-            config.config_restricted_column = 0
-            config.config_denied_tags = ""
-            config.config_allowed_tags = ""
-            config.config_columns_to_ignore = ""
-            config.config_denied_column_value = ""
-            config.config_allowed_column_value = ""
-            config.config_read_column = 0
-        _config_string(to_save, "config_calibre_dir")
-        calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
+
+    # Opens the file, so a damaged database is refused, and compares its library UUID with the stored one
+    db_valid, db_change = calibre_db.check_valid_db(library, ub.app_DB_path, config.config_calibre_uuid)
+    if not db_valid:
+        return _db_configuration_result(_("No valid Calibre database at %(path)s", path=metadata_db), gdrive_error)
+    # If DB changed -> delete shelves, delete downloaded books, delete read books, Kobo sync...
+    if db_change and config.config_calibre_uuid:
+        log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
+        ub.clear_user_data_for_new_library(config)
+    if db_change or not config.db_configured:
+        calibre_db.setup_db(library, ub.app_DB_path)
         config.store_calibre_uuid(calibre_db, db.Library_Id)
-        if not os.access(os.path.join(config.config_calibre_dir, "metadata.db"), os.W_OK):
-            flash(_("DB is not Writeable"), category="warning")
-    calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
+    if not os.access(metadata_db, os.W_OK):
+        flash(_("DB is not Writeable"), category="warning")
+    calibre_db.update_config(config, library, ub.app_DB_path)
     config.save()
     return _db_configuration_result(None, gdrive_error)
 

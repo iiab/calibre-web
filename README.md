@@ -103,15 +103,27 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 2. **Log in**: Use the default admin credentials:
    - **Username:** admin
    - **Password:** admin123
-3. **Database Setup**: If you do not have a Calibre database, download a sample from:
-   ```
-   https://github.com/janeczku/calibre-web/raw/master/library/metadata.db
-   ```
-   Move it out of the Calibre-Web folder to avoid overwriting during updates.
-4. **Configure Calibre Database**: In the admin interface, set the `Location of Calibre database` to the path of the folder containing your Calibre library (where `metadata.db` is located) and click "Save".
+3. **Database Setup**: This IIAB fork uses `/library/calibre-web` as the default Calibre library location. Place your Calibre library, including `metadata.db`, in that directory. Use the bundled IIAB sample at `defaults/metadata.db`; `library/metadata.db` is upstream Calibre-Web's sample and is not used by IIAB or these setup steps.
+4. **Configure Calibre Database**: No database location configuration is required. IIAB's `calibre-web` role sets the library to `{{ content_base }}/calibre-web` (default `/library/calibre-web`), and the location is not editable in the web interface.
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/janeczku/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/janeczku/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/janeczku/calibre-web/wiki/Configuration#ui-configuration) guides.
 7. **Custom Properties**: Use **Admin → Manage Custom Properties** to create library-specific fields such as participants, location, or production notes. Those properties appear on the edit metadata page, content details, advanced search, the browse sidebar, and OPDS navigation.
+
+**Upgrading:** the library folder can no longer be changed in the web interface, and new installs use
+`/library/calibre-web` (or `{{ content_base }}/calibre-web`). Existing installations keep the path stored
+in `app.db`, so either leave the library in its current folder, or move `metadata.db` and all book folders
+to the new folder and update `app.db` with
+`python3 scripts/iiab_appdb.py configure --db app.db --library <new folder>` (IIAB's `calibre-web` role
+does this automatically). If you used "Separate Book Files from Library", move those book folders into
+the library folder too.
+
+**Replacing the library:** if you put a different library in that folder, click Save in **Admin → Edit
+Calibre Database Configuration**. This clears the read marks, shelf contents and download history of the
+old library, which would otherwise show up on the wrong books. After repairing the same library with
+`calibredb restore_database`, don't click Save there, or you lose them.
+
+**Google Drive:** Calibre-Web downloads your Drive's `metadata.db` only if there is none in the
+library folder. Move the sample `metadata.db` away before you turn on Google Drive.
 
 ## Requirements
 
@@ -144,7 +156,7 @@ in your Docker run/compose file. Omit this variable for a lightweight image.
 
 - **Common Issues**: 
    - If you experience issues starting the application, check the log files located in the `logs` directory for error messages.
-   - If eBooks fail to load, verify that the `Location of Calibre database` is correctly set and that the database file is accessible.
+   - If eBooks fail to load, verify that `/library/calibre-web/metadata.db` is accessible.
    - When another Calibre process blocks `calibredb`, metadata export and conversion metadata retrieval retry up to four times with exponential backoff and jitter (7.5-9.5 seconds of total waiting). If the lock remains occupied, the original Calibre error is reported; other errors are not retried.
    - You need to enable uploads under `Basic settings` for this option to appear
 

@@ -28,7 +28,6 @@ def test_calibre_export_removes_partial_output_on_failure(tmp_path, monkeypatch)
     output.write_bytes(b"partial")
     monkeypatch.setattr(embed_helper, "uuid4", lambda: "export")
     monkeypatch.setattr(embed_helper, "get_calibre_binarypath", lambda binary: "calibredb")
-    monkeypatch.setattr(config, "config_calibre_split", False, raising=False)
     monkeypatch.setattr(config, "get_book_path", lambda: str(tmp_path))
     monkeypatch.setattr(embed_helper, "run_calibredb", lambda *args: (1, None, "failed"))
 

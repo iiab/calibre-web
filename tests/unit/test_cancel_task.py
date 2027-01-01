@@ -20,7 +20,13 @@ from werkzeug.exceptions import HTTPException
 
 from cps import admin, app, config, tasks_status
 from cps.services import worker
-from cps.services.worker import STAT_CANCELLED, STAT_ENDED, STAT_FINISH_SUCCESS, STAT_STARTED, STAT_WAITING
+from cps.services.worker import (
+    STAT_CANCELLED,
+    STAT_ENDED,
+    STAT_FINISH_SUCCESS,
+    STAT_STARTED,
+    STAT_WAITING,
+)
 from cps.tasks import download, metadata_extract, process_task
 
 REPO = Path(__file__).resolve().parents[2]
@@ -93,7 +99,15 @@ def box(tmp_path, monkeypatch):
     def running():
         """The stand-ins that run, once all three have started"""
         pids = (tmp_path / "pids").read_text().split() if (tmp_path / "pids").exists() else []
-        alive = [pid for pid in pids if os.path.exists(f"/proc/{pid}")]
+        alive = []
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/stat") as stat_file:
+                    state = stat_file.read().rsplit(")", 1)[1].split()[0]
+                if state not in "ZX":
+                    alive.append(pid)
+            except OSError:
+                pass
         return alive if len(pids) == 3 else None
 
     yield SimpleNamespace(path=tmp_path, program=program, family=family, running=running, shelves=shelves,
@@ -126,7 +140,13 @@ def statuses():
 def test_cancel_ends_every_program_of_a_download(box):
     box.family("first", SAYS_PROGRESS)
     box.program("lb-wrapper", f"""[[ $2 == *lesson ]] && exec '{box.path}/bin/first'
-for pid in $(cat '{box.path}/pids'); do [ -e /proc/$pid ] && touch '{box.path}/met'; done
+for pid in $(cat '{box.path}/pids'); do
+    stat="/proc/$pid/stat"
+    if [ -r "$stat" ] && state=$(awk -F') ' '{{print $2}}' "$stat" | cut -d' ' -f1) &&
+       [ "$state" != Z ] && [ "$state" != X ]; then
+        touch '{box.path}/met'
+    fi
+done
 touch '{box.path}/followed'
 """)
     task = add(new_download())
@@ -172,7 +192,7 @@ def test_cancel_does_not_leave_the_stuck_message(box):
 
 def test_waiting_download_never_starts(box):
     box.program("lb-wrapper", f"echo \"$2\" >> '{box.path}/asked'; sleep 0.5\n")
-    first, waiting, last = add(new_download("first")), add(new_download("waiting")), add(new_download("last"))
+    _first, waiting, _last = add(new_download("first")), add(new_download("waiting")), add(new_download("last"))
     cancel(waiting)
     wait_until(queue_is_done)
 
@@ -356,6 +376,25 @@ class Pass(worker.CalibreTask):
         wait_until(lambda: self.stat != STAT_STARTED or self.message == "end")
         if self.stat == STAT_STARTED:
             self._handleSuccess()
+
+
+def test_process_check_ignores_a_name_cut_inside_a_letter(tmp_path, monkeypatch):
+    (tmp_path / "stat").write_bytes(b"123 (bad\xff) S 1 999 1 0 -1")
+
+    class Process:
+        name = "123"
+        path = str(tmp_path)
+
+    class Scan:
+        def __enter__(self):
+            return iter([Process()])
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(process_task.os, "scandir", lambda path: Scan())
+
+    assert process_task.ProcessTask._process_group_is_alive(999)
 
 
 def test_other_tasks_end_as_before(box):

@@ -1,9 +1,11 @@
 import os
+import subprocess
 from signal import SIGTERM
 from threading import Lock
 from time import sleep
 
-from cps.services.worker import CalibreTask, STAT_CANCELLED, STAT_STARTED, STAT_WAITING
+from cps.services.worker import STAT_CANCELLED, STAT_STARTED, STAT_WAITING, CalibreTask
+
 from .. import logger
 
 log = logger.create()
@@ -15,9 +17,9 @@ class ProcessTask(CalibreTask):
 
     def __init__(self, message):
         self._lock = Lock()
-        self._process = None
+        self._process: subprocess.Popen | None = None
         self._cancellable = True
-        super(ProcessTask, self).__init__(message)
+        super().__init__(message)
 
     @CalibreTask.stat.setter
     def stat(self, x):
@@ -51,11 +53,35 @@ class ProcessTask(CalibreTask):
 
     def _signal_processes(self, signal):
         """Send a signal to the whole group, or 0 to only look for it. False once nothing of it is left"""
-        try:
-            os.killpg(self._process.pid, signal)
-        except (AttributeError, OSError):  # AttributeError: no program was started yet
+        process = self._process
+        if process is None:
             return False
-        return True
+        try:
+            process_group = process.pid
+            os.killpg(process_group, signal)
+        except (AttributeError, OSError):
+            return False
+        return signal != 0 or self._process_group_is_alive(process_group)
+
+    @staticmethod
+    def _process_group_is_alive(process_group):
+        """Check for live group members after killpg can still see orphaned zombies."""
+        try:
+            with os.scandir("/proc") as processes:
+                for process in processes:
+                    if not process.name.isdigit():
+                        continue
+                    try:
+                        # A name is cut at 15 bytes, maybe inside a letter
+                        with open(os.path.join(process.path, "stat"), errors="replace") as stat_file:
+                            fields = stat_file.read().rsplit(")", 1)[1].split()
+                        if fields[2] == str(process_group) and fields[0] not in "ZX":
+                            return True
+                    except (OSError, IndexError):
+                        continue
+        except OSError:
+            return True
+        return False
 
     def was_cancelled(self):
         """Whether the task was cancelled, said once the last of its processes has ended, so that the next task never

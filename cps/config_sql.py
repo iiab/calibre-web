@@ -70,10 +70,8 @@ class _Settings(_Base):
     mail_server_type = Column(SmallInteger, default=0)
     mail_gmail_token = Column(JSON, default={})
 
-    config_calibre_dir = Column(String)
+    config_calibre_dir = Column(String, default="/library/calibre-web")  # IIAB: not editable in the web interface
     config_calibre_uuid = Column(String)
-    config_calibre_split = Column(Boolean, default=False)
-    config_calibre_split_dir = Column(String)
     config_port = Column(Integer, default=constants.DEFAULT_PORT)
     config_external_port = Column(Integer, default=constants.DEFAULT_PORT)
     config_kobo_sync_limit = Column(Integer, default=constants.DEFAULT_KOBO_SYNC_LIMIT)
@@ -199,6 +197,7 @@ class ConfigSQL(object):
         self._fernet = Fernet(secret_key)
         self.cli = cli
         self.load()
+        self._warn_if_split_library_ignored()
 
         change = False
 
@@ -228,6 +227,23 @@ class ConfigSQL(object):
     def _read_from_storage(self):
         # Query each time: the row must belong to the current thread's session
         return self._session.query(_Settings).first()
+
+    def _warn_if_split_library_ignored(self):
+        try:
+            columns = {row[1] for row in self._session.execute(text("PRAGMA table_info(settings)"))}
+            if "config_calibre_split" not in columns:
+                return
+            split = self._session.execute(
+                text("SELECT config_calibre_split FROM settings LIMIT 1")
+            ).scalar()
+        except OperationalError:
+            return
+        if split:
+            log.warning(
+                "Separate book folders (config_calibre_split) are no longer supported. "
+                "Calibre-Web now reads every book from %s; move any separate book folders there before upgrading.",
+                self.config_calibre_dir,
+            )
 
     def get_config_certfile(self):
         if self.cli.certfilepath:
@@ -420,15 +436,22 @@ class ConfigSQL(object):
         self.save()
 
     def get_book_path(self):
-        return self.config_calibre_split_dir if self.config_calibre_split else self.config_calibre_dir
+        return self.config_calibre_dir
 
-    def store_calibre_uuid(self, calibre_db, Library_table):
+    def store_calibre_uuid(self, calibre_db, Library_table, at_startup=False):
         from flask import has_app_context
         from . import app
 
         def store_uuid():
             calibre_uuid = calibre_db.session.query(Library_table).one_or_none()
             if self.config_calibre_uuid != calibre_uuid.uuid:
+                # Another library, or the same one after "calibredb restore_database". Only the
+                # admin knows which, so keep the old UUID: Save then still sees the change.
+                if at_startup and self.config_calibre_uuid:
+                    log.warning("The Calibre library in %s was replaced or restored. Nothing was deleted. If it is "
+                                "a different library, click Save in Database Configuration to clear the read marks, "
+                                "shelf contents and download history of the old one.", self.config_calibre_dir)
+                    return
                 self.config_calibre_uuid = calibre_uuid.uuid
                 self.save()
 

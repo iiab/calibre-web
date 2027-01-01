@@ -23,6 +23,7 @@ vendor/
 
 # calibre-web
 *.db
+!defaults/*.db
 *.log
 cps/cache
 scripts/stamp-yt-dlp-update.timer

@@ -40,17 +40,27 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 2. **Log in**: Use the default admin credentials:
    - **Username:** Admin
    - **Password:** changeme
-3. **Database Setup**: If you do not have a Calibre database, download a sample from:
-
-   ```
-   https://github.com/iiab/calibre-web/raw/master/library/metadata.db
-   ```
-
-   Move it out of the Calibre-Web folder to avoid overwriting during updates.
-4. **Configure Calibre Database**: In the admin interface, set the `Location of Calibre database` to the path of the folder containing your Calibre library (where `metadata.db` is located) and click "Save".
+3. **Database Setup**: This IIAB fork uses `/library/calibre-web` as the default Calibre library location. Place your Calibre library, including `metadata.db`, in that directory. Use the bundled IIAB sample at `defaults/metadata.db`; `library/metadata.db` is upstream Calibre-Web's sample and is not used by IIAB or these setup steps.
+4. **Configure Calibre Database**: No database location configuration is required. IIAB's `calibre-web` role sets the library to `{{ content_base }}/calibre-web` (default `/library/calibre-web`), and the location is not editable in the web interface.
 5. **Google Drive Integration**: For hosting your Calibre library on Google Drive, refer to the [Google Drive integration guide](https://github.com/iiab/calibre-web/wiki/G-Drive-Setup#using-google-drive-integration).
 6. **Admin Configuration**: Configure your instance via the admin page, referring to the [Basic Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#basic-configuration) and [UI Configuration](https://github.com/iiab/calibre-web/wiki/Configuration#ui-configuration) guides.
 7. **Video Downloads**: YouTube changes often, so Calibre-Web updates its downloader (yt-dlp) by itself when you download a video, at most every 36 hours. With IIAB, there is nothing to set up. If downloads stop working, look at the end of `/var/log/calibre-web/xklb.log` (or `/var/log/xklb.log` on older installs).
+
+**Upgrading:** the library folder can no longer be changed in the web interface, and new installs use
+`/library/calibre-web` (or `{{ content_base }}/calibre-web`). Existing installations keep the path stored
+in `app.db`, so either leave the library in its current folder, or move `metadata.db` and all book folders
+to the new folder and update `app.db` with
+`python3 scripts/iiab_appdb.py configure --db app.db --library <new folder>` (IIAB's `calibre-web` role
+does this automatically). If you used "Separate Book Files from Library", move those book folders into
+the library folder too.
+
+**Replacing the library:** if you put a different library in that folder, click Save in **Admin → Edit
+Calibre Database Configuration**. This clears the read marks, shelf contents and download history of the
+old library, which would otherwise show up on the wrong books. After repairing the same library with
+`calibredb restore_database`, don't click Save there, or you lose them.
+
+**Google Drive:** Calibre-Web downloads your Drive's `metadata.db` only if there is none in the
+library folder. Move the sample `metadata.db` away before you turn on Google Drive.
 
 ## Setup for IIAB-less Calibre-Web
 
@@ -81,20 +91,22 @@ source /venv/bin/activate
 pip install -r requirements.txt
 ```
 
-5. Download the database
+5. Copy the database
 
 ```bash
-wget -O app.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/app.db
+cp defaults/app.db app.db
 ```
 
-6. Create the needed library directories, and download metadata.db
+6. Create the needed library directories, and copy metadata.db
 
 ```bash
 sudo mkdir -p /library/calibre-web
 sudo mkdir /library/downloads/
-sudo wget -O /library/calibre-web/metadata.db https://github.com/iiab/iiab/raw/refs/heads/master/roles/calibre-web/files/metadata.db
+sudo cp defaults/metadata.db /library/calibre-web/metadata.db
+sudo cp defaults/metadata_db_prefs_backup.json /library/calibre-web/
 sudo chown user_running_calibre-web /library/calibre-web
 sudo chown user_running_calibre-web /library/calibre-web/metadata.db
+sudo chown user_running_calibre-web /library/calibre-web/metadata_db_prefs_backup.json
 sudo chown user_running_calibre-web /library/downloads/
 ```
 
@@ -102,11 +114,13 @@ Make sure to replace user_running_calibre-web with the correct username.
 
 7. Create the log file
 
-`lb-wrapper` writes to `/var/log/xklb.log` by default. Set `XKLB_LOG_FILE` to use another path (IIAB sets it to `/var/log/calibre-web/xklb.log`).
+`lb-wrapper` writes to `/var/log/xklb.log` by default, and cannot update yt-dlp if its log is not writable. Step 8 sets `XKLB_LOG_FILE` to `/var/log/calibre-web/xklb.log`, as IIAB does.
 
 ```bash
-sudo touch /var/log/xklb.log
-sudo chown user_running_calibre-web /var/log/xklb.log
+sudo mkdir -p /var/log/calibre-web
+sudo touch /var/log/calibre-web/calibre-web.log
+sudo chown user_running_calibre-web /var/log/calibre-web
+sudo chown user_running_calibre-web /var/log/calibre-web/calibre-web.log
 ```
 
 Make sure to replace user_running_calibre-web with the correct username.
@@ -114,7 +128,7 @@ Make sure to replace user_running_calibre-web with the correct username.
 8. Finally, run calibre-web
 
 ```bash
-nohup python3 cps.py &
+XKLB_LOG_FILE=/var/log/calibre-web/xklb.log nohup python3 cps.py &
 ```
 
 Calibre-Web downloads videos with `scripts/lb-wrapper` from this folder, using the `lb` and `yt-dlp` that `requirements.txt` installs in the virtual environment. A video is asked for at 480p, which means the largest picture size its site offers up to 480p, or the smallest above that, and in H.264 where the site has that size in H.264. Files that Calibre-Web takes (MP4, WebM and MKV) come before any other kind, whatever their size. When YouTube refuses a video and a web archive has a copy, `lb` takes the copy. For another size, set `VIDEO_RESOLUTION`, for example to `720`. To add yt-dlp options, set `YT_DLP_EXTRA_OPTIONS`, for example to `--limit-rate=1M`, each in its long form with `=` before its value. To change the script itself, set `LB_WRAPPER` to a copy of `scripts/lb-wrapper` under another name in the same folder, made again after each upgrade. See [yt-dlp Updates](#yt-dlp-updates) if the user running Calibre-Web cannot write to the `scripts` folder.
