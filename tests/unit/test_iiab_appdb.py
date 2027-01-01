@@ -1,5 +1,7 @@
 import importlib.util
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -335,3 +337,19 @@ def test_configure_database_leaves_binaries_empty_when_calibre_is_missing(tmp_pa
         ).fetchone() == ("", "")
     finally:
         connection.close()
+
+
+def test_configure_reports_a_damaged_database_without_a_traceback(tmp_path):
+    db = tmp_path / "app.db"
+    db.write_bytes(b"not a database")
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "configure", "--db", str(db)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert result.stderr.startswith("error: ")
+    assert "Traceback" not in result.stderr
