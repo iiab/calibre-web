@@ -438,17 +438,20 @@ class ConfigSQL(object):
     def get_book_path(self):
         return self.config_calibre_dir
 
-    def store_calibre_uuid(self, calibre_db, Library_table, reset_data=False):
+    def store_calibre_uuid(self, calibre_db, Library_table, at_startup=False):
         from flask import has_app_context
         from . import app
 
         def store_uuid():
             calibre_uuid = calibre_db.session.query(Library_table).one_or_none()
             if self.config_calibre_uuid != calibre_uuid.uuid:
-                if reset_data and self.config_calibre_uuid:
-                    from . import ub
-                    log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
-                    ub.clear_user_data_for_new_library(self)
+                # Another library, or the same one after "calibredb restore_database". Only the
+                # admin knows which, so keep the old UUID: Save then still sees the change.
+                if at_startup and self.config_calibre_uuid:
+                    log.warning("The Calibre library in %s was replaced or restored. Nothing was deleted. If it is "
+                                "a different library, click Save in Database Configuration to clear the read marks, "
+                                "shelf contents and download history of the old one.", self.config_calibre_dir)
+                    return
                 self.config_calibre_uuid = calibre_uuid.uuid
                 self.save()
 

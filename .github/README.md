@@ -50,6 +50,11 @@ Calibre-Web is a web app that offers a clean and intuitive interface for browsin
 If you used another folder, or "Separate Book Files from Library", move `metadata.db` and all book
 folders there before upgrading.
 
+**Replacing the library:** if you put a different library in that folder, click Save in **Admin → Edit
+Calibre Database Configuration**. This clears the read marks, shelf contents and download history of the
+old library, which would otherwise show up on the wrong books. After repairing the same library with
+`calibredb restore_database`, don't click Save there, or you lose them.
+
 **Google Drive:** Calibre-Web downloads your Drive's `metadata.db` only if there is none in the
 library folder. Move the sample `metadata.db` away before you turn on Google Drive.
 

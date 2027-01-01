@@ -79,7 +79,7 @@ def test_startup_warns_when_separate_book_folders_were_used(tmp_path, monkeypatc
     assert "/srv/library" in caplog.text
 
 
-def test_store_calibre_uuid_clears_old_data_when_starting_with_a_new_library(monkeypatch):
+def test_starting_with_another_library_deletes_nothing(monkeypatch, caplog):
     from cps import ub
 
     calls = []
@@ -97,14 +97,17 @@ def test_store_calibre_uuid_clears_old_data_when_starting_with_a_new_library(mon
             return FakeSession()
 
     cfg = config_sql.ConfigSQL()
+    cfg.config_calibre_dir = "/library/calibre-web"
     cfg.config_calibre_uuid = "old-library"
     cfg.save = lambda: calls.append("saved")
     monkeypatch.setattr(ub, "clear_user_data_for_new_library", lambda config: calls.append(config))
+    caplog.set_level(logging.WARNING)
     with app.app_context():
-        cfg.store_calibre_uuid(FakeCalibreDB(), object(), reset_data=True)
+        cfg.store_calibre_uuid(FakeCalibreDB(), object(), at_startup=True)
 
-    assert calls == [cfg, "saved"]
-    assert cfg.config_calibre_uuid == "new-library"
+    assert calls == []
+    assert cfg.config_calibre_uuid == "old-library"
+    assert "Nothing was deleted" in caplog.text
 
 
 def test_store_calibre_uuid_uses_an_application_context():

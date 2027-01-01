@@ -221,7 +221,7 @@ def create_app():
     if services.goodreads_support:
         services.goodreads_support.connect(config.config_goodreads_api_key,
                                            config.config_use_goodreads)
-    config.store_calibre_uuid(calibre_db, db.Library_Id, reset_data=True)
+    config.store_calibre_uuid(calibre_db, db.Library_Id, at_startup=True)
     # Configure rate limiter
     # https://limits.readthedocs.io/en/stable/storage.html
     app.config.update(RATELIMIT_ENABLED=config.config_ratelimiter)
